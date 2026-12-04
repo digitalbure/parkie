@@ -1,6 +1,6 @@
 # Prerequisites
 
-Run `./scripts/check-prereqs.sh` after installing to verify your machine.
+**macOS shortcut:** run `./scripts/setup-mac.sh` to install everything in section 1 (re-runnable), then open a new terminal and run `./scripts/check-prereqs.sh` to verify.
 
 ## 1. Developer machine
 
