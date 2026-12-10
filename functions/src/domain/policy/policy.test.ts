@@ -42,6 +42,7 @@ describe("defaults match design §10.3", () => {
       referralAfterDays: 56,
       disputeWindowDays: 14,
       firstOffenceWarning: false,
+      refundOnEarlyEnd: false,
     });
   });
 
