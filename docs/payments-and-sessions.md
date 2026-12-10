@@ -64,8 +64,8 @@ policy), so this branch is stacked on `feat/domain-core`.
   same plate can both succeed; the second would then have to be treated as an extension.
 - The session records the policy version in force at confirmation; the rate table version is the one quoted.
 - Ending early is offered to the paying driver only (the refund goes to their payment method), not the vehicle owner.
-- Daily caps apply per priced piece, so a stay extended across a capped day can pay the cap once per piece; the
-  refund is computed on the whole stay as one, so it is conservative toward the operator only when the cap bites.
+- Daily caps apply per priced piece, so a stay extended across a capped day can pay the cap once per piece.
+  Refunds are priced per piece too, so they follow what each piece actually cost.
 - A session in `EXPIRING` cannot be ended early (the state machine allows it from `ACTIVE` only).
 - Reminder jobs are scheduled but only log: there is no notification channel (FCM/SMS) yet.
 
