@@ -11,12 +11,12 @@ policy), so this branch is stacked on `feat/domain-core`.
    operator's `core` module (fails closed if entitlements are missing; billing state never blocks it); picks the
    rate table version in force; **prices on the server** (the request carries no amount); records
    `payments/{orderId}` as `PENDING`; asks the provider for a checkout. `orderId` is a client-generated key, so a
-   retried request returns the same order and never calls the provider twice.
+   retried request returns the same order. The provider's checkout (reference and URL) is stored with the order, so a retry returns it without a second provider call; if the first attempt died before the provider answered, the retry asks the provider again (keyed by `orderId`).
 2. The provider calls `paymentCallback` (HTTP). The signature is verified before anything in the body is read.
 3. `confirmPayment` is idempotent on `orderId`. On success it atomically marks the payment `CONFIRMED` and creates
    `sessions/{orderId}` (the session id is the order id, so a replay cannot create a second one), `ACTIVE` through
    the session state machine, then schedules the session's jobs. Amount mismatch: the payment is held as `REVIEW`
-   (reason `AMOUNT_MISMATCH`) and nothing starts. A failure callback never undoes a confirmed payment; a late
+   (reason `AMOUNT_MISMATCH`; only from `PENDING`/`FAILED`, so a concurrent confirmation is never overwritten) and nothing starts. Jobs are scheduled with the policy version stored on the session, even on a replay after a policy change. A failure callback never undoes a confirmed payment; a late
    success after a failure still starts the session.
 4. `sessionJobs` (Cloud Tasks target) runs the reminder and the `EXPIRING` / `EXPIRED` ticks through the state
    machine's `TICK`. A late or repeated task is harmless, and a session that has ended or moved on is left alone.

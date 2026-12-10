@@ -61,6 +61,8 @@ function makeWorld() {
     entitlements: entitlements() as ReturnType<typeof entitlements> | undefined,
     owners: new Map<string, string>(),
     scheduleFails: false,
+    providerFailsOnce: false,
+    beforeReview: undefined as (() => void) | undefined,
   };
   const checkout: CheckoutPorts = {
     now: () => w.time,
@@ -68,6 +70,10 @@ function makeWorld() {
       name: "sandbox",
       async createCheckout(order) {
         w.providerCalls++;
+        if (w.providerFailsOnce) {
+          w.providerFailsOnce = false;
+          throw new Error("provider down");
+        }
         return { providerRef: `prov-${order.orderId}`, url: "https://sandbox.test/pay" };
       },
     },
@@ -105,9 +111,9 @@ function makeWorld() {
         w.payments.set(pay.orderId, pay);
         return true;
       },
-      async setProviderRef(id, providerRef) {
+      async setCheckout(id, c) {
         const p = w.payments.get(id);
-        if (p) w.payments.set(id, { ...p, providerRef });
+        if (p) w.payments.set(id, { ...p, providerRef: c.providerRef, checkoutUrl: c.url });
       },
     },
   };
@@ -131,7 +137,11 @@ function makeWorld() {
       },
       async markReview(id, providerRef, reason) {
         const p = w.payments.get(id);
-        if (p) w.payments.set(id, { ...p, status: "REVIEW", providerRef, reviewReason: reason });
+        if (w.beforeReview) w.beforeReview();
+        const cur = w.payments.get(id);
+        if (!p || !cur || (cur.status !== "PENDING" && cur.status !== "FAILED")) return false;
+        w.payments.set(id, { ...cur, status: "REVIEW", providerRef, reviewReason: reason });
+        return true;
       },
       async confirmAndStart(id, c, session): Promise<ConfirmOutcome> {
         const p = w.payments.get(id);
@@ -206,6 +216,26 @@ describe("createCheckout", () => {
     });
     expect(r.checkout.url).toBeDefined();
     expect(world.w.payments.get("order-0001")?.providerRef).toBe("prov-order-0001");
+  });
+
+  it("a retry after the provider call failed re-initiates the checkout and stores it", async () => {
+    world.w.providerFailsOnce = true;
+    await expect(createCheckout(world.checkout, driver, order())).rejects.toThrow("provider down");
+    expect(world.w.payments.get("order-0001")?.providerRef).toBeUndefined();
+    const again = await createCheckout(world.checkout, driver, order());
+    expect(again).toMatchObject({
+      ok: true,
+      checkout: { providerRef: "prov-order-0001", url: "https://sandbox.test/pay" },
+    });
+    expect(world.w.providerCalls).toBe(2);
+    expect(world.w.payments.get("order-0001")).toMatchObject({
+      providerRef: "prov-order-0001",
+      checkoutUrl: "https://sandbox.test/pay",
+    });
+    // once stored, further retries return the same checkout without calling the provider
+    const third = await createCheckout(world.checkout, driver, order());
+    expect(third).toMatchObject({ ok: true, checkout: { url: "https://sandbox.test/pay" } });
+    expect(world.w.providerCalls).toBe(2);
   });
 
   it("a retried request (same driver, same order) returns the same order without a second provider call", async () => {
@@ -421,6 +451,31 @@ describe("confirmPayment", () => {
     // and a later correct-amount callback does not quietly start it
     expect(await confirmPayment(world.confirm, cb())).toEqual({ ok: true, outcome: "REVIEW" });
     expect(world.w.sessions.size).toBe(0);
+  });
+
+  it("a mismatch callback that loses a race to a confirming callback leaves the payment CONFIRMED", async () => {
+    world.w.beforeReview = () => {
+      world.w.beforeReview = undefined;
+      const p = world.w.payments.get("order-0001")!;
+      world.w.payments.set("order-0001", { ...p, status: "CONFIRMED", sessionId: "order-0001" });
+    };
+    const r = await confirmPayment(world.confirm, cb({ amountCents: 299 }));
+    expect(r).toEqual({ ok: true, outcome: "ALREADY_CONFIRMED", sessionId: "order-0001" });
+    expect(world.w.payments.get("order-0001")?.status).toBe("CONFIRMED");
+  });
+
+  it("a replay after a policy change schedules with the policy version stored on the session", async () => {
+    await confirmPayment(world.confirm, cb());
+    const first = world.w.jobs.map((j) => ({ ...j }));
+    world.w.jobs.length = 0;
+    world.w.time += MINUTE_MS;
+    world.w.policies = [
+      policy(1, 0),
+      { ...policy(2, world.w.time - 1), expiryReminderMinutes: [30], expiringThresholdMinutes: 20 },
+    ];
+    await confirmPayment(world.confirm, cb());
+    expect(world.w.sessions.get("order-0001")?.policyVersion).toBe(1);
+    expect(world.w.jobs.map((j) => ({ ...j }))).toEqual(first);
   });
 
   it("a failed payment is recorded and starts nothing; a late success still starts the session", async () => {

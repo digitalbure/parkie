@@ -107,8 +107,10 @@ export function checkoutPorts(): CheckoutPorts {
           throw e;
         }
       },
-      async setProviderRef(orderId, providerRef) {
-        await db().doc(`payments/${orderId}`).update({ providerRef });
+      async setCheckout(orderId, checkout) {
+        await db()
+          .doc(`payments/${orderId}`)
+          .update(strip({ providerRef: checkout.providerRef, checkoutUrl: checkout.url }));
       },
     },
   };
@@ -153,9 +155,15 @@ export function confirmPorts(): ConfirmPorts {
         });
       },
       async markReview(orderId, providerRef, reason) {
-        await db()
-          .doc(`payments/${orderId}`)
-          .update({ status: "REVIEW", providerRef, reviewReason: reason });
+        return db().runTransaction(async (tx) => {
+          const ref = db().doc(`payments/${orderId}`);
+          const s = await tx.get(ref);
+          if (!s.exists) return false;
+          const status = (s.data() as PaymentRecord).status;
+          if (status !== "PENDING" && status !== "FAILED") return false;
+          tx.update(ref, { status: "REVIEW", providerRef, reviewReason: reason });
+          return true;
+        });
       },
       async confirmAndStart(orderId, c, session): Promise<ConfirmOutcome> {
         return db().runTransaction(async (tx) => {

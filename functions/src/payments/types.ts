@@ -38,6 +38,8 @@ export interface PaymentRecord {
   /** Set once confirmed: the session this payment started (equal to the orderId). */
   sessionId?: string;
   reviewReason?: string;
+  /** Hosted checkout URL from the provider, kept so a retry can return it. */
+  checkoutUrl?: string;
   createdAt: number;
   confirmedAt?: number;
 }
@@ -122,7 +124,8 @@ export interface CheckoutPorts {
     get(orderId: string): Promise<PaymentRecord | undefined>;
     /** Creates the pending payment; false if the orderId already exists. */
     createPending(payment: PaymentRecord): Promise<boolean>;
-    setProviderRef(orderId: string, providerRef: string): Promise<void>;
+    /** Stores what the provider returned so retries get the same checkout back. */
+    setCheckout(orderId: string, checkout: ProviderCheckout): Promise<void>;
   };
 }
 
@@ -135,7 +138,11 @@ export interface ConfirmPorts {
   payments: {
     get(orderId: string): Promise<PaymentRecord | undefined>;
     markFailed(orderId: string, providerRef: string): Promise<void>;
-    markReview(orderId: string, providerRef: string, reason: string): Promise<void>;
+    /**
+     * Conditional: only a PENDING (or FAILED) payment moves to REVIEW. Returns false, changing nothing,
+     * when the payment is in any other state (e.g. confirmed by a concurrent callback).
+     */
+    markReview(orderId: string, providerRef: string, reason: string): Promise<boolean>;
     /**
      * Atomic and idempotent: if the payment is PENDING (or FAILED, a late success) it becomes CONFIRMED
      * and the session is created; a payment already CONFIRMED returns the stored session untouched.

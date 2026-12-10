@@ -58,11 +58,18 @@ export async function confirmPayment(
 
   if (payment.status !== "CONFIRMED" && cb.amountCents !== payment.amountCents) {
     // Never start a session for a different amount than we quoted; hold it for reconciliation.
-    await p.payments.markReview(
+    const held = await p.payments.markReview(
       cb.orderId,
       cb.providerRef,
       `AMOUNT_MISMATCH: quoted ${payment.amountCents}, provider ${cb.amountCents}`,
     );
+    if (!held) {
+      // A concurrent callback moved the payment on; report what actually happened.
+      const current = await p.payments.get(cb.orderId);
+      if (current?.status === "CONFIRMED") {
+        return { ok: true, outcome: "ALREADY_CONFIRMED", sessionId: current.sessionId };
+      }
+    }
     return { ok: true, outcome: "REVIEW" };
   }
 
@@ -98,7 +105,9 @@ export async function confirmPayment(
     return fail("FAILED_PRECONDITION", "BAD_PAYMENT_STATE", `payment is ${outcome.status}`);
   }
   // Use the stored session's own times, which for a replay are the original ones.
-  await p.scheduler.schedule(sessionJobs(outcome.session, policy, now));
+  // A replay may arrive after a newer policy took effect: schedule with the version the session stored.
+  const applied = policies.find((x) => x.version === outcome.session.policyVersion) ?? policy;
+  await p.scheduler.schedule(sessionJobs(outcome.session, applied, now));
   return { ok: true, outcome: outcome.kind, sessionId: outcome.session.id };
 }
 

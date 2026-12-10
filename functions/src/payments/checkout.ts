@@ -74,7 +74,16 @@ export async function createCheckout(
       existing.vehicleClass === vehicleClass;
     if (!same)
       return fail("ALREADY_EXISTS", "ORDER_ID_IN_USE", "this orderId belongs to another request");
-    return { ok: true, payment: existing, checkout: { providerRef: existing.providerRef } };
+    // A crash after the order was stored but before the provider answered leaves no checkout behind:
+    // ask the provider again (it is keyed by orderId) and keep the result.
+    if (existing.status === "PENDING" && !existing.providerRef && !existing.checkoutUrl) {
+      return startProviderCheckout(p, existing);
+    }
+    return {
+      ok: true,
+      payment: existing,
+      checkout: { providerRef: existing.providerRef, url: existing.checkoutUrl },
+    };
   }
 
   const zone = await p.catalog.getZone(String(input.zoneId ?? ""));
@@ -132,10 +141,19 @@ export async function createCheckout(
   if (!(await p.payments.createPending(payment))) {
     return fail("ALREADY_EXISTS", "ORDER_ID_IN_USE", "this orderId was just used");
   }
-  const checkout = await p.provider.createCheckout(payment);
-  if (checkout.providerRef !== undefined) {
-    await p.payments.setProviderRef(payment.orderId, checkout.providerRef);
-    payment.providerRef = checkout.providerRef;
+  return startProviderCheckout(p, payment);
+}
+
+async function startProviderCheckout(
+  p: CheckoutPorts,
+  order: PaymentRecord,
+): Promise<{ ok: true; payment: PaymentRecord; checkout: ProviderCheckout }> {
+  const checkout = await p.provider.createCheckout(order);
+  const payment = { ...order };
+  if (checkout.providerRef !== undefined || checkout.url !== undefined) {
+    await p.payments.setCheckout(order.orderId, checkout);
+    if (checkout.providerRef !== undefined) payment.providerRef = checkout.providerRef;
+    if (checkout.url !== undefined) payment.checkoutUrl = checkout.url;
   }
   return { ok: true, payment, checkout };
 }
