@@ -459,6 +459,25 @@ describe("payment found before the notice (§10.4: server timestamp decides)", (
     });
     expect(r.state).toEqual(notice({ status: "VOID_PAID_BEFORE_NOTICE" }));
   });
+
+  it("a stale notice past its referral date is voided without a referral effect", () => {
+    const r = run(notice({ status: "ESCALATED", amountCents: 7500 }), {
+      type: "PAYMENT_FOUND_BEFORE_NOTICE",
+      now: T0 + day(365),
+      paymentConfirmedAt: T0 - 1,
+    });
+    expect(r.state.status).toBe("VOID_PAID_BEFORE_NOTICE");
+    expect(r.effects).toEqual([]);
+  });
+
+  it("a payment that does not predate the notice is rejected, even on a stale notice", () => {
+    const r = transitionNotice(
+      notice(),
+      { type: "PAYMENT_FOUND_BEFORE_NOTICE", now: T0 + day(365), paymentConfirmedAt: T0 + 1 },
+      ctx(),
+    );
+    expect(r.ok).toBe(false);
+  });
 });
 
 describe("waivers (a second approver above the operator's threshold)", () => {

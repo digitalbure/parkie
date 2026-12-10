@@ -146,7 +146,15 @@ export function transitionNotice(
 
   // Time-driven moves (escalation, referral) are applied first, so an event that arrives after a
   // deadline but before the next tick is judged against the state it would be in on the server.
-  const advanced = advance(state, event.now, ctx.policy);
+  // Exception: a payment that predates the notice voids it as issued, so nothing may escalate or
+  // refer it first (a referral effect would send an invalid notice to collections).
+  const voidsForPriorPayment =
+    event.type === "PAYMENT_FOUND_BEFORE_NOTICE" &&
+    isOpen(state) &&
+    shouldVoidForPriorPayment(event.paymentConfirmedAt, state.issuedAt);
+  const advanced = voidsForPriorPayment
+    ? { state, effects: [] as NoticeEffect[] }
+    : advance(state, event.now, ctx.policy);
   const current = advanced.state;
   const lead = advanced.effects;
   const done = (next: NoticeState, effects: NoticeEffect[] = []): NoticeTransition =>
