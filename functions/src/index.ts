@@ -11,4 +11,10 @@ export const health = onRequest((_req, res) => {
 });
 
 // Payments and sessions: checkout, provider callback, session reminder/expiry jobs (design §11, §12).
-export { createParkingCheckout, paymentCallback, sessionJobs } from "./payments/firebase";
+export {
+  createParkingCheckout,
+  extendParkingSession,
+  endParkingSessionEarly,
+  paymentCallback,
+  sessionJobs,
+} from "./payments/firebase";

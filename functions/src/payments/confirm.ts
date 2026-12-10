@@ -26,13 +26,20 @@ export function sessionJobs(
       sessionId: session.id,
       kind: "REMINDER" as const,
       at,
+      endAt: session.endAt,
     })),
     {
       sessionId: session.id,
       kind: "EXPIRING_TICK",
       at: session.endAt - policy.expiringThresholdMinutes * MINUTE_MS + TICK_DELAY_MS,
+      endAt: session.endAt,
     },
-    { sessionId: session.id, kind: "EXPIRE_TICK", at: session.endAt + TICK_DELAY_MS },
+    {
+      sessionId: session.id,
+      kind: "EXPIRE_TICK",
+      at: session.endAt + TICK_DELAY_MS,
+      endAt: session.endAt,
+    },
   ];
   return jobs.filter((j) => j.at > now);
 }
@@ -45,7 +52,10 @@ export async function confirmPayment(
   p: ConfirmPorts,
   cb: ProviderCallback,
 ): Promise<
-  Result<{ outcome: "STARTED" | "ALREADY_CONFIRMED" | "FAILED" | "REVIEW"; sessionId?: string }>
+  Result<{
+    outcome: "STARTED" | "EXTENDED" | "ALREADY_CONFIRMED" | "FAILED" | "REVIEW";
+    sessionId?: string;
+  }>
 > {
   const payment = await p.payments.get(cb.orderId);
   if (!payment) return fail("NOT_FOUND", "ORDER_NOT_FOUND", "no such order");
@@ -85,6 +95,8 @@ export async function confirmPayment(
     );
   }
 
+  if (payment.kind === "EXTEND") return confirmExtension(p, payment, cb, policies, policy, now);
+
   const startAt = now;
   const endAt = startAt + payment.durationMinutes * MINUTE_MS;
   const started = transitionSession(
@@ -103,6 +115,13 @@ export async function confirmPayment(
   if (outcome.kind === "NOT_FOUND") return fail("NOT_FOUND", "ORDER_NOT_FOUND", "no such order");
   if (outcome.kind === "BAD_STATE") {
     return fail("FAILED_PRECONDITION", "BAD_PAYMENT_STATE", `payment is ${outcome.status}`);
+  }
+  if (outcome.kind === "NOT_EXTENDABLE" || outcome.kind === "EXTENDED") {
+    return fail(
+      "FAILED_PRECONDITION",
+      "BAD_PAYMENT_STATE",
+      "unexpected outcome for a start payment",
+    );
   }
   // Use the stored session's own times, which for a replay are the original ones.
   // A replay may arrive after a newer policy took effect: schedule with the version the session stored.
@@ -140,4 +159,58 @@ async function newSession(
     rateTableVersion: payment.rateTableVersion,
     createdAt: now,
   };
+}
+
+/** An EXTEND payment moves the end of the session it was made for; the session id and start never change. */
+async function confirmExtension(
+  p: ConfirmPorts,
+  payment: PaymentRecord,
+  cb: ProviderCallback,
+  policies: EnforcementPolicy[],
+  fallback: EnforcementPolicy,
+  now: number,
+): ReturnType<typeof confirmPayment> {
+  const outcome = await p.payments.confirmAndExtend(
+    cb.orderId,
+    { providerRef: cb.providerRef, feesCents: cb.feesCents, confirmedAt: now },
+    (session) => {
+      // The session keeps the rules it started under.
+      const applied = policies.find((x) => x.version === session.policyVersion) ?? fallback;
+      if (session.endAt <= now) return { reject: "SESSION_ENDED" };
+      const r = transitionSession(
+        session,
+        { type: "EXTENDED", newEndAt: session.endAt + payment.durationMinutes * MINUTE_MS },
+        { policy: applied },
+      );
+      if (!r.ok) return { reject: r.error.reason };
+      return {
+        ...session,
+        ...r.state,
+        amountCents: session.amountCents + payment.amountCents,
+        paymentIds: [...session.paymentIds, payment.orderId],
+      };
+    },
+  );
+  if (outcome.kind === "NOT_FOUND") return fail("NOT_FOUND", "ORDER_NOT_FOUND", "no such order");
+  if (outcome.kind === "BAD_STATE") {
+    return fail("FAILED_PRECONDITION", "BAD_PAYMENT_STATE", `payment is ${outcome.status}`);
+  }
+  if (outcome.kind === "NOT_EXTENDABLE") {
+    // Money has arrived for a session that can no longer take it: hold for reconciliation (refund by hand).
+    const held = await p.payments.markReview(
+      cb.orderId,
+      cb.providerRef,
+      `SESSION_NOT_EXTENDABLE: ${outcome.reason}`,
+    );
+    if (!held) {
+      const current = await p.payments.get(cb.orderId);
+      if (current?.status === "CONFIRMED") {
+        return { ok: true, outcome: "ALREADY_CONFIRMED", sessionId: current.targetSessionId };
+      }
+    }
+    return { ok: true, outcome: "REVIEW" };
+  }
+  const applied = policies.find((x) => x.version === outcome.session.policyVersion) ?? fallback;
+  await p.scheduler.schedule(sessionJobs(outcome.session, applied, now));
+  return { ok: true, outcome: outcome.kind, sessionId: outcome.session.id };
 }

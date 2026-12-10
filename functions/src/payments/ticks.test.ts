@@ -37,7 +37,8 @@ function world(s: SessionRecord | undefined, now: number) {
       return [policy];
     },
     async updateSessionState(_id, expected, next) {
-      if (w.casFails || w.s?.status !== expected) return false;
+      if (w.casFails || w.s?.status !== expected.status || w.s.endAt !== expected.endAt)
+        return false;
       w.s = next;
       return true;
     },
@@ -91,5 +92,29 @@ describe("session jobs", () => {
     const done = world(session({ status: "ENDED" }), T0 + 45 * MINUTE_MS);
     await runSessionJob(done.ports, "s1", "REMINDER");
     expect(done.w.reminders).toBe(0);
+  });
+});
+
+describe("jobs after an extension", () => {
+  it("a reminder scheduled for the old end is dropped once the session was extended", async () => {
+    const { w, ports } = world(session({ endAt: T0 + 120 * MINUTE_MS }), T0 + 50 * MINUTE_MS);
+    await runSessionJob(ports, "s1", "REMINDER", T0 + 60 * MINUTE_MS);
+    expect(w.reminders).toBe(0);
+    await runSessionJob(ports, "s1", "REMINDER", T0 + 120 * MINUTE_MS);
+    expect(w.reminders).toBe(1);
+  });
+
+  it("a stale tick cannot write over an extension that lands during it (compare-and-set on the end)", async () => {
+    const { w, ports } = world(session(), T0 + 55 * MINUTE_MS);
+    const original = ports.getSession;
+    ports.getSession = async () => {
+      const seen = await original("s1");
+      // the extension commits after the tick read the session
+      w.s = { ...w.s!, endAt: T0 + 120 * MINUTE_MS };
+      return seen;
+    };
+    expect(await runSessionJob(ports, "s1", "EXPIRING_TICK")).toBe("NO_CHANGE");
+    expect(w.s?.endAt).toBe(T0 + 120 * MINUTE_MS);
+    expect(w.s?.status).toBe("ACTIVE");
   });
 });

@@ -7,17 +7,22 @@ import type { Entitlements } from "../domain/entitlements";
 import type { EnforcementPolicy } from "../domain/policy";
 import type { RateTable } from "../domain/pricing";
 import { createCheckout, type CheckoutInput } from "./checkout";
+import { endSessionEarly, type EndEarlyInput } from "./end-early";
+import { createExtensionCheckout, type ExtendInput } from "./extend";
 import { confirmPayment } from "./confirm";
 import type { ErrorCode } from "./result";
 import {
   SANDBOX_PROVIDER,
   SIGNATURE_HEADER,
   createSandboxCheckout,
+  createSandboxRefund,
   parseSandboxCallback,
 } from "./sandbox-provider";
 import { runSessionJob, type TickPorts } from "./ticks";
 import type {
   CheckoutPorts,
+  EndEarlyPorts,
+  RefundRecord,
   ConfirmOutcome,
   ConfirmPorts,
   JobKind,
@@ -84,6 +89,10 @@ export function checkoutPorts(): CheckoutPorts {
     provider: { name: SANDBOX_PROVIDER, createCheckout: createSandboxCheckout },
     catalog,
     sessions: {
+      async get(id) {
+        const s = await db().doc(`sessions/${id}`).get();
+        return s.exists ? (s.data() as SessionRecord) : undefined;
+      },
       async findOpen(operatorId, zoneId, plate) {
         const q = await db()
           .collection("sessions")
@@ -125,7 +134,7 @@ function scheduler(): ConfirmPorts["scheduler"] {
       for (const j of jobs) {
         try {
           await queue.enqueue(
-            { sessionId: j.sessionId, kind: j.kind },
+            { sessionId: j.sessionId, kind: j.kind, endAt: j.endAt },
             { scheduleTime: new Date(j.at), id: `${j.sessionId}-${j.kind}-${j.at}` },
           );
         } catch (e) {
@@ -195,6 +204,40 @@ export function confirmPorts(): ConfirmPorts {
           return { kind: "STARTED", payment: confirmed, session } as const;
         });
       },
+      async confirmAndExtend(orderId, c, extend): Promise<ConfirmOutcome> {
+        return db().runTransaction(async (tx) => {
+          const payRef = db().doc(`payments/${orderId}`);
+          const pay = await tx.get(payRef);
+          if (!pay.exists) return { kind: "NOT_FOUND" } as const;
+          const payment = pay.data() as PaymentRecord;
+          const sesRef = db().doc(`sessions/${payment.targetSessionId ?? "-"}`);
+          const ses = await tx.get(sesRef);
+          if (payment.status === "CONFIRMED") {
+            return {
+              kind: "ALREADY_CONFIRMED",
+              payment,
+              session: ses.data() as SessionRecord,
+            } as const;
+          }
+          if (payment.status !== "PENDING" && payment.status !== "FAILED") {
+            return { kind: "BAD_STATE", status: payment.status } as const;
+          }
+          if (!ses.exists) return { kind: "NOT_EXTENDABLE", reason: "SESSION_GONE" } as const;
+          const next = extend(ses.data() as SessionRecord);
+          if ("reject" in next) return { kind: "NOT_EXTENDABLE", reason: next.reject } as const;
+          const confirmed: PaymentRecord = {
+            ...payment,
+            status: "CONFIRMED",
+            providerRef: c.providerRef,
+            feesCents: c.feesCents,
+            confirmedAt: c.confirmedAt,
+            sessionId: next.id,
+          };
+          tx.set(payRef, strip(confirmed));
+          tx.set(sesRef, strip(next));
+          return { kind: "EXTENDED", payment: confirmed, session: next } as const;
+        });
+      },
     },
     scheduler: scheduler(),
   };
@@ -212,7 +255,9 @@ function tickPorts(): TickPorts {
       return db().runTransaction(async (tx) => {
         const ref = db().doc(`sessions/${id}`);
         const s = await tx.get(ref);
-        if (!s.exists || (s.data() as SessionRecord).status !== expected) return false;
+        if (!s.exists) return false;
+        const cur = s.data() as SessionRecord;
+        if (cur.status !== expected.status || cur.endAt !== expected.endAt) return false;
         tx.set(ref, strip(next));
         return true;
       });
@@ -220,6 +265,51 @@ function tickPorts(): TickPorts {
     async sendReminder(session) {
       // No notification channel yet (FCM/SMS come later). Logged so the job path is visible.
       console.warn(`reminder due for session ${session.id}; no notification channel configured`);
+    },
+  };
+}
+
+export function endEarlyPorts(): EndEarlyPorts {
+  return {
+    now: () => Date.now(),
+    provider: { refund: createSandboxRefund },
+    catalog: {
+      getPolicyVersions: catalog.getPolicyVersions,
+      getRateTableVersions: catalog.getRateTableVersions,
+    },
+    sessions: {
+      async get(id) {
+        const s = await db().doc(`sessions/${id}`).get();
+        return s.exists ? (s.data() as SessionRecord) : undefined;
+      },
+      async endWithRefunds(id, expected, next, refunds, audit) {
+        return db().runTransaction(async (tx) => {
+          const ref = db().doc(`sessions/${id}`);
+          const s = await tx.get(ref);
+          if (!s.exists) return false;
+          const cur = s.data() as SessionRecord;
+          if (cur.status !== expected.status || cur.endAt !== expected.endAt) return false;
+          tx.set(ref, strip(next));
+          for (const r of refunds) tx.create(db().doc(`refunds/${r.id}`), strip(r));
+          tx.create(db().collection("auditLog").doc(), strip(audit));
+          return true;
+        });
+      },
+    },
+    payments: {
+      async getMany(ids) {
+        const snaps = await Promise.all(ids.map((id) => db().doc(`payments/${id}`).get()));
+        return snaps.filter((s) => s.exists).map((s) => s.data() as PaymentRecord);
+      },
+    },
+    refunds: {
+      forSession: (sessionId) =>
+        list<RefundRecord>(db().collection("refunds").where("sessionId", "==", sessionId)),
+      async settle(id, providerRef, settledAt) {
+        await db()
+          .doc(`refunds/${id}`)
+          .update(strip({ status: "SUCCEEDED", providerRef, settledAt }));
+      },
     },
   };
 }
@@ -249,6 +339,37 @@ export const createParkingCheckout = onCall(async (req) => {
     status: r.payment.status,
     checkout: r.checkout,
   };
+});
+
+/** Adds time to a running session. As for checkout, the request carries no amount. */
+export const extendParkingSession = onCall(async (req) => {
+  if (!req.auth) throw new HttpsError("unauthenticated", "sign in first");
+  const r = await createExtensionCheckout(
+    checkoutPorts(),
+    { uid: req.auth.uid },
+    (req.data ?? {}) as ExtendInput,
+  );
+  if (!r.ok)
+    throw new HttpsError(HTTPS_CODE[r.error.code], r.error.message, { reason: r.error.reason });
+  return {
+    orderId: r.payment.orderId,
+    amountCents: r.payment.amountCents,
+    status: r.payment.status,
+    checkout: r.checkout,
+  };
+});
+
+/** "End parking early": ends the session and refunds the unused time, where the operator allows it. */
+export const endParkingSessionEarly = onCall(async (req) => {
+  if (!req.auth) throw new HttpsError("unauthenticated", "sign in first");
+  const r = await endSessionEarly(
+    endEarlyPorts(),
+    { uid: req.auth.uid },
+    (req.data ?? {}) as EndEarlyInput,
+  );
+  if (!r.ok)
+    throw new HttpsError(HTTPS_CODE[r.error.code], r.error.message, { reason: r.error.reason });
+  return { sessionId: r.sessionId, refundCents: r.refundCents, refundStatus: r.refundStatus };
 });
 
 /**
@@ -292,12 +413,21 @@ export const sessionJobs = onTaskDispatched(
     rateLimits: { maxConcurrentDispatches: 20 },
   },
   async (req) => {
-    const { sessionId, kind } = req.data as { sessionId?: string; kind?: JobKind };
+    const { sessionId, kind, endAt } = req.data as {
+      sessionId?: string;
+      kind?: JobKind;
+      endAt?: number;
+    };
     if (
       typeof sessionId !== "string" ||
       !["REMINDER", "EXPIRING_TICK", "EXPIRE_TICK"].includes(String(kind))
     )
       return;
-    await runSessionJob(tickPorts(), sessionId, kind as JobKind);
+    await runSessionJob(
+      tickPorts(),
+      sessionId,
+      kind as JobKind,
+      typeof endAt === "number" ? endAt : undefined,
+    );
   },
 );

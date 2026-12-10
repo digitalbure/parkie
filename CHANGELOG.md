@@ -15,3 +15,4 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: Se
 - Prerequisites guide and `scripts/check-prereqs.sh`.
 - Domain core in `functions/src/domain/`: plate, money, pricing engine, enforcement policy, session and notice state machines, entitlements and gate decision. Pure TypeScript with table-driven tests; Firebase imports are forbidden there by lint.
 - Payments and sessions: server-priced checkout, idempotent payment confirmation that starts the session, signed sandbox provider callbacks, Cloud Tasks reminder and expiry jobs (`docs/payments-and-sessions.md`).
+- Extend a running session and end it early with a refund of unused whole units: `extendParkingSession`, `endParkingSessionEarly`, versioned policy setting `refundOnEarlyEnd` (default off), stale-job protection on extension.

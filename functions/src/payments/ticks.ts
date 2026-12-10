@@ -7,10 +7,13 @@ export interface TickPorts {
   now(): number;
   getSession(id: string): Promise<SessionRecord | undefined>;
   getPolicyVersions(operatorId: string): Promise<EnforcementPolicy[]>;
-  /** Writes the new state only if the session is still in `expected` (compare-and-set); false if it moved. */
+  /**
+   * Writes the new state only if the session is still in `expected` status with the same end
+   * (compare-and-set); false if it moved, e.g. an extension landed meanwhile.
+   */
   updateSessionState(
     id: string,
-    expected: SessionRecord["status"],
+    expected: { status: SessionRecord["status"]; endAt: number },
     next: SessionRecord,
   ): Promise<boolean>;
   /** Sends an expiry reminder. A no-op until a notification channel exists. */
@@ -27,12 +30,17 @@ export async function runSessionJob(
   p: TickPorts,
   sessionId: string,
   kind: JobKind,
+  /** The end the job was scheduled for. A reminder for an end that has since been extended is dropped. */
+  scheduledEndAt?: number,
 ): Promise<JobOutcome> {
   const session = await p.getSession(sessionId);
   if (!session) return "SESSION_GONE";
   if (kind === "REMINDER") {
     // Only remind a session that is still running; one extended or ended since needs no reminder.
-    if (session.status === "ACTIVE" || session.status === "EXPIRING") await p.sendReminder(session);
+    const stale = scheduledEndAt !== undefined && scheduledEndAt !== session.endAt;
+    if (!stale && (session.status === "ACTIVE" || session.status === "EXPIRING")) {
+      await p.sendReminder(session);
+    }
     return "NO_CHANGE";
   }
   // The policy applied is the one the session was started under, so a later version cannot change its rules.
@@ -43,5 +51,11 @@ export async function runSessionJob(
   const r = transitionSession(session, { type: "TICK", now: p.now() }, { policy });
   if (!r.ok || r.state.status === session.status) return "NO_CHANGE";
   const next: SessionRecord = { ...session, ...r.state };
-  return (await p.updateSessionState(sessionId, session.status, next)) ? "APPLIED" : "NO_CHANGE";
+  return (await p.updateSessionState(
+    sessionId,
+    { status: session.status, endAt: session.endAt },
+    next,
+  ))
+    ? "APPLIED"
+    : "NO_CHANGE";
 }
