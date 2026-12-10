@@ -14,3 +14,5 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: Se
 - GitHub Actions CI, PR and issue templates, CODEOWNERS.
 - Prerequisites guide and `scripts/check-prereqs.sh`.
 - Domain core in `functions/src/domain/`: plate, money, pricing engine, enforcement policy, session and notice state machines, entitlements and gate decision. Pure TypeScript with table-driven tests; Firebase imports are forbidden there by lint.
+- Auth and roles service: staff invites, role changes and deactivation with claims, last-admin guard, MFA
+  enforcement and audit log (`docs/auth-and-roles.md`).
