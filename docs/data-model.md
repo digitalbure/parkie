@@ -40,7 +40,7 @@ revoke tokens in the function that changes a role).
 | `plans` | planId | signed-in staff | none |
 | `subscriptions` | operatorId | admin, finance | none |
 | `entitlements` | operatorId | any staff of the operator | none |
-| `sessions` | auto | owner (`ownerUserId`), admin, supervisor, officer, finance | none |
+| `sessions` | orderId of the starting payment | owner (`ownerUserId`), payer (`payerUid`), admin, supervisor, officer, finance | none |
 | `payments` | orderId | owner, admin, supervisor, finance | none |
 | `delayedBookings` | auto | admin, supervisor, officer, and module `advancedEnforcement` | none |
 | `notices` | auto | owner, admin, supervisor, officer, finance | none |
@@ -67,6 +67,8 @@ request into a session or notice).
 
 The server stamps `ownerUserId` on sessions, payments, notices and disputes (null while the plate is not registered
 to anyone). Drivers read only documents where `ownerUserId == auth.uid`; list queries must include that filter.
+Sessions also carry `payerUid` (any signed-in driver can pay for any plate), so the payer can read the session they
+started even when the plate is registered to someone else or to no one; list with `where payerUid == auth.uid`.
 
 ### Client write exceptions
 

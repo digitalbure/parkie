@@ -52,6 +52,12 @@ service cloud.firestore {
       return signedIn() && data.get('ownerUserId', null) == request.auth.uid;
     }
 
+    // The driver who paid for a session (may differ from the registered owner: any signed-in driver can pay
+    // for any plate). Stamped by the server like ownerUserId.
+    function isPayer(data) {
+      return signedIn() && data.get('payerUid', null) == request.auth.uid;
+    }
+
     // The computed entitlements record (written by functions only). A missing record fails closed.
     function hasModule(operatorId, module) {
       return get(/databases/$(database)/documents/entitlements/$(operatorId)).data.modules[module] == true;
@@ -119,7 +125,7 @@ service cloud.firestore {
     // ------------------------------------------------------------- operational records
 
     match /sessions/{id} {
-      allow read: if isOwner(resource.data)
+      allow read: if isOwner(resource.data) || isPayer(resource.data)
         || hasRole(resource.data.operatorId, ['admin', 'supervisor', 'officer', 'finance']);
     }
 

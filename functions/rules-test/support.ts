@@ -95,6 +95,19 @@ export async function seedOperator(
     }
     await put(`sessions/${op}-s1`, { ...o, ownerUserId: "driver1", plate: "LT1234" });
     await put(`sessions/${op}-unowned`, { ...o, ownerUserId: null, plate: "ZZ9999" });
+    // driver2 paid for a plate nobody has registered (a visitor), and for driver3's plate.
+    await put(`sessions/${op}-visitor`, {
+      ...o,
+      ownerUserId: null,
+      payerUid: "driver2",
+      plate: "VV0001",
+    });
+    await put(`sessions/${op}-paid-for`, {
+      ...o,
+      ownerUserId: "driver3",
+      payerUid: "driver2",
+      plate: "RR0002",
+    });
     await put(`payments/${op}-p1`, { ...o, ownerUserId: "driver1", orderId: `${op}-o1` });
     await put(`delayedBookings/${op}-db1`, { ...o, plate: "LT1234" });
     await put(`notices/${op}-n1`, { ...o, ownerUserId: "driver1", plate: "LT1234" });

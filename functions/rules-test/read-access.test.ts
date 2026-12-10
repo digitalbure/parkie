@@ -147,6 +147,14 @@ const READS: Record<string, ReadCase> = {
     path: (op) => `sessions/${op}-unowned`,
     allow: roles("admin", "supervisor", "officer", "finance"),
   },
+  "sessions (visitor paid for an unregistered plate): the payer + staff": {
+    path: (op) => `sessions/${op}-visitor`,
+    allow: () => ["driver2", ...roles("admin", "supervisor", "officer", "finance")()],
+  },
+  "sessions (paid for someone else's registered car): the payer, not a stranger": {
+    path: (op) => `sessions/${op}-paid-for`,
+    allow: () => ["driver2", ...roles("admin", "supervisor", "officer", "finance")()],
+  },
   "payments: the driver + admin, supervisor, finance": {
     path: (op) => `payments/${op}-p1`,
     allow: () => ["driver1", ...roles("admin", "supervisor", "finance")()],
@@ -295,7 +303,9 @@ describe("list queries: the tenant filter is mandatory and cannot be widened", (
   it("staff can list their own operator's records when filtering by operatorId", async () => {
     const q = query(collection(db(env, officerA), "sessions"), where("operatorId", "==", OP_A));
     const snap = await assertSucceeds(getDocs(q));
-    expect(snap.docs.map((d) => d.id).sort()).toEqual([`${OP_A}-s1`, `${OP_A}-unowned`]);
+    expect(snap.docs.map((d) => d.id).sort()).toEqual(
+      ["paid-for", "s1", "unowned", "visitor"].map((id) => `${OP_A}-${id}`),
+    );
   });
 
   it("staff cannot list a collection without the operatorId filter", async () => {
@@ -326,6 +336,20 @@ describe("list queries: the tenant filter is mandatory and cannot be widened", (
         query(collection(db(env, driver1), "sessions"), where("ownerUserId", "==", "driver2")),
       ),
     );
+  });
+
+  it("a driver can list the sessions they paid for, with the payerUid filter only", async () => {
+    const driver2 = db(env, { kind: "driver", uid: "driver2" });
+    const paid = query(collection(driver2, "sessions"), where("payerUid", "==", "driver2"));
+    const snap = await assertSucceeds(getDocs(paid));
+    const expected = [OP_A, OP_B, OP_NO_MODULES, OP_NO_ENTITLEMENTS]
+      .flatMap((o) => [`${o}-visitor`, `${o}-paid-for`])
+      .sort();
+    expect(snap.docs.map((d) => d.id).sort()).toEqual(expected);
+    await assertFails(
+      getDocs(query(collection(driver2, "sessions"), where("payerUid", "==", "driver1"))),
+    );
+    await assertFails(getDocs(collection(driver2, "sessions")));
   });
 
   it("a driver cannot list notices by operator to see other people's", async () => {
