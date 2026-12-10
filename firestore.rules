@@ -1,11 +1,238 @@
 rules_version = '2';
 
-// Phase 0 baseline: deny everything.
-// Access is opened collection by collection, with emulator tests, as the data model lands.
-// Principles (see CLAUDE.md): tenant isolation by operatorId, roles from custom claims,
-// money/enforcement/identity writes only via Cloud Functions (Admin SDK bypasses rules).
+// Parkie Firestore rules. Model and access matrix: docs/data-model.md.
+//
+// Principles (CLAUDE.md, design §13 and the threat table "tenant data leakage"):
+//  - Tenant isolation: every operational record carries operatorId; staff access comes from the
+//    custom claims { operatorId, role } and is checked against it. No cross-tenant client queries.
+//  - Money, enforcement, identity, config and entitlement writes happen ONLY in Cloud Functions
+//    (the Admin SDK bypasses rules), so clients are denied by default. The few client writes are
+//    listed in the "Client writes" section at the bottom.
+//  - Entitlements gate modules here as well as in functions; UI hiding is not protection. Billing
+//    state never blocks officer operations (scans, bookings): only module availability gates reads.
+//  - Platform staff (Ops, Support, Identity reviewer, Finance, Auditor) have NO direct access: they
+//    work through audited Cloud Functions.
+//
+// Claims: operator staff  { operatorId: string, role: admin|supervisor|officer|finance|viewer }
+//         platform staff  { platformRole: ... }   (deliberately unused by these rules)
+//         drivers         no claims; identified by request.auth.uid.
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // ---------------------------------------------------------------- helpers
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function staffOperator() {
+      return request.auth.token.get('operatorId', null);
+    }
+
+    function staffRole() {
+      return request.auth.token.get('role', null);
+    }
+
+    // Any operator staff member of this operator, whatever their role.
+    function inOperator(operatorId) {
+      return signedIn() && operatorId is string && staffOperator() == operatorId
+        && staffRole() in ['admin', 'supervisor', 'officer', 'finance', 'viewer'];
+    }
+
+    function hasRole(operatorId, roles) {
+      return inOperator(operatorId) && staffRole() in roles;
+    }
+
+    // Admin and Supervisor see all of the operator's records (design §8 role matrix).
+    function isManager(operatorId) {
+      return hasRole(operatorId, ['admin', 'supervisor']);
+    }
+
+    // The driver the server stamped on the record (null when the plate is unregistered).
+    function isOwner(data) {
+      return signedIn() && data.get('ownerUserId', null) == request.auth.uid;
+    }
+
+    // The computed entitlements record (written by functions only). A missing record fails closed.
+    function hasModule(operatorId, module) {
+      return get(/databases/$(database)/documents/entitlements/$(operatorId)).data.modules[module] == true;
+    }
+
+    // ----------------------------------------------- tenant configuration (read-only to clients)
+
+    // Private: fees and settlement model.
+    match /operators/{operatorId} {
+      allow read: if hasRole(operatorId, ['admin', 'finance']);
+    }
+
+    // Public projection (name, type, branding, status) for the driver's provider list.
+    match /operatorProfiles/{operatorId} {
+      allow read: if signedIn() && (resource.data.status == 'active' || inOperator(operatorId));
+    }
+
+    // Published car parks and zones are public (drivers pick where to park); unpublished ones are
+    // visible to the operator's staff only.
+    match /carParks/{id} {
+      allow read: if signedIn() && (resource.data.published == true || inOperator(resource.data.operatorId));
+    }
+
+    match /zones/{id} {
+      allow read: if signedIn() && (resource.data.published == true || inOperator(resource.data.operatorId));
+    }
+
+    match /rateTables/{id} {
+      allow read: if hasRole(resource.data.operatorId, ['admin', 'supervisor', 'officer', 'viewer']);
+    }
+
+    match /policies/{id} {
+      allow read: if hasRole(resource.data.operatorId, ['admin', 'supervisor', 'officer']);
+    }
+
+    match /permits/{id} {
+      allow read: if hasRole(resource.data.operatorId, ['admin', 'supervisor', 'officer']);
+    }
+
+    match /staff/{uid} {
+      allow read: if (signedIn() && request.auth.uid == uid) || isManager(resource.data.operatorId);
+    }
+
+    match /devices/{deviceId} {
+      allow read: if (signedIn() && resource.data.get('officerId', null) == request.auth.uid)
+        || isManager(resource.data.operatorId);
+    }
+
+    // ------------------------------------------------------------- entitlements (design §2.2)
+
+    // Plan definitions (modules + limits). Readable by any operator staff member.
+    match /plans/{planId} {
+      allow read: if signedIn() && staffOperator() != null;
+    }
+
+    match /subscriptions/{operatorId} {
+      allow read: if hasRole(operatorId, ['admin', 'finance']);
+    }
+
+    // The computed record apps read to show or hide screens.
+    match /entitlements/{operatorId} {
+      allow read: if inOperator(operatorId);
+    }
+
+    // ------------------------------------------------------------- operational records
+
+    match /sessions/{id} {
+      allow read: if isOwner(resource.data)
+        || hasRole(resource.data.operatorId, ['admin', 'supervisor', 'officer', 'finance']);
+    }
+
+    match /payments/{id} {
+      allow read: if isOwner(resource.data)
+        || hasRole(resource.data.operatorId, ['admin', 'supervisor', 'finance']);
+    }
+
+    // Delayed Booking belongs to the "advanced enforcement" module.
+    match /delayedBookings/{id} {
+      allow read: if hasRole(resource.data.operatorId, ['admin', 'supervisor', 'officer'])
+        && hasModule(resource.data.operatorId, 'advancedEnforcement');
+    }
+
+    match /notices/{id} {
+      allow read: if isOwner(resource.data)
+        || hasRole(resource.data.operatorId, ['admin', 'supervisor', 'officer', 'finance']);
+    }
+
+    match /disputes/{id} {
+      allow read: if isOwner(resource.data) || isManager(resource.data.operatorId);
+    }
+
+    match /settlements/{id} {
+      allow read: if hasRole(resource.data.operatorId, ['admin', 'finance']);
+    }
+
+    // Aggregated documents behind the dashboards; Viewer sees these, not raw records.
+    match /dashboardStats/{id} {
+      allow read: if hasRole(resource.data.operatorId, ['admin', 'supervisor', 'finance', 'viewer']);
+    }
+
+    // Append-only, written by functions. Operator admins can read their own operator's entries.
+    match /auditLog/{id} {
+      allow read: if hasRole(resource.data.operatorId, ['admin']);
+    }
+
+    // Phase 2 RFID/NFC stickers: module-gated.
+    match /tags/{id} {
+      allow read: if hasRole(resource.data.operatorId, ['admin', 'supervisor', 'officer'])
+        && hasModule(resource.data.operatorId, 'rfid');
+    }
+
+    // ------------------------------------------------------------- drivers
+
+    // The driver's own profile.
+    match /users/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+    }
+
+    // identityStatus / verified are set by the identity flow, never by the client.
+    match /vehicles/{id} {
+      allow read: if signedIn() && resource.data.get('ownerUserId', null) == request.auth.uid;
+    }
+
+    // ------------------------------------------------------------- officers
+
+    match /scans/{id} {
+      allow read: if (hasRole(resource.data.operatorId, ['officer'])
+          && resource.data.get('officerId', null) == request.auth.uid)
+        || isManager(resource.data.operatorId);
+    }
+
+    // Book Now / Delayed Booking requests queued by the Officer app (works offline). A function
+    // validates evidence, policy version and duplicates and then issues the notice or booking.
+    match /bookingRequests/{id} {
+      allow read: if (hasRole(resource.data.operatorId, ['officer'])
+          && resource.data.get('officerId', null) == request.auth.uid)
+        || isManager(resource.data.operatorId);
+    }
+
+    // ------------------------------------------------------------- Client writes (the only ones)
+
+    // A driver edits only their own display name and language. Phone, identityStatus and
+    // identityRef are set by functions.
+    match /users/{uid} {
+      allow update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'language'])
+        && request.resource.data.name is string && request.resource.data.name.size() <= 100
+        && request.resource.data.language is string && request.resource.data.language.size() <= 20;
+    }
+
+    // Officers append scans for their own operator. Create-only: scans are never edited or deleted.
+    match /scans/{id} {
+      allow create: if hasRole(request.resource.data.operatorId, ['officer'])
+        && request.resource.data.officerId == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.keys().hasAll(['operatorId', 'officerId', 'method', 'plateRead', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['operatorId', 'officerId', 'deviceId', 'method',
+             'plateRead', 'confidence', 'confirmedPlate', 'statusShown', 'gps', 'time', 'createdAt']);
+    }
+
+    // Officers queue Book Now / Delayed Booking requests with at least the minimum 2 photos (§7.3).
+    // The client-generated document id makes a retried upload idempotent (create fails if it exists).
+    // Not gated on billing state: an officer's work never stops because a subscription is overdue.
+    // Delayed Booking needs the advanced-enforcement module.
+    match /bookingRequests/{id} {
+      allow create: if hasRole(request.resource.data.operatorId, ['officer'])
+        && request.resource.data.officerId == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.kind in ['bookNow', 'delayedBooking']
+        && (request.resource.data.kind == 'bookNow'
+            || hasModule(request.resource.data.operatorId, 'advancedEnforcement'))
+        && request.resource.data.plateConfirmed == true
+        && request.resource.data.photos is list && request.resource.data.photos.size() >= 2
+        && request.resource.data.keys().hasAll(['operatorId', 'officerId', 'deviceId', 'kind', 'plate',
+             'zoneId', 'photos', 'plateConfirmed', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['operatorId', 'officerId', 'deviceId', 'kind', 'plate',
+             'zoneId', 'offenceCode', 'overstayId', 'photos', 'plateConfirmed', 'gps', 'note', 'time',
+             'createdAt']);
+    }
+
+    // Everything else: no access. (Also covers collections not yet modelled.)
     match /{document=**} {
       allow read, write: if false;
     }
