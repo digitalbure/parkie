@@ -11,3 +11,5 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: Se
 - Cloud Functions TypeScript workspace with lint, tests and a health check.
 - GitHub Actions CI, PR and issue templates, CODEOWNERS.
 - Prerequisites guide and `scripts/check-prereqs.sh`.
+- Auth and roles service: staff invites, role changes and deactivation with claims, last-admin guard, MFA
+  enforcement and audit log (`docs/auth-and-roles.md`).
