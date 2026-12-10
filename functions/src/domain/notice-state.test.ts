@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   isDuplicateNotice,
+  isFirstOffence,
+  type OffenceRecord,
   shouldVoidForPriorPayment,
   transitionNotice,
   type NoticeContext,
@@ -216,6 +218,61 @@ describe("Book Now submission -> ISSUED (needs evidence)", () => {
   it("works for an unregistered plate: only the normalised plate is needed", () => {
     const k = { plate: "ZZ9999", zoneId: "z1", overstayId: "first-seen-2026-12-10" };
     expect(submit({ key: k }).ok).toBe(true);
+  });
+});
+
+describe("first-offence warning (policy.firstOffenceWarning, §7.3)", () => {
+  const warnCtx = (offenceHistory?: readonly OffenceRecord[]) =>
+    ctx({ policy: policyWith({ firstOffenceWarning: true }), offenceHistory });
+  const submit = (c: NoticeContext, plate = key.plate) =>
+    transitionNotice(
+      undefined,
+      {
+        type: "SUBMITTED",
+        now: T0,
+        key: { ...key, plate },
+        offenceCode: "OV1",
+        photoCount: 2,
+        plateConfirmed: true,
+      },
+      c,
+    );
+
+  it("first offence: no notice, a warning outcome instead", () => {
+    expect(submit(warnCtx([]))).toMatchObject({
+      ok: false,
+      error: { code: "NOT_ALLOWED", reason: "FIRST_OFFENCE_WARNING" },
+    });
+  });
+
+  it("history is required, so a penalty is never issued by omission", () => {
+    expect(submit(warnCtx(undefined))).toMatchObject({
+      ok: false,
+      error: { reason: "OFFENCE_HISTORY_REQUIRED" },
+    });
+  });
+
+  it.each<[string, OffenceRecord["outcome"], boolean]>([
+    ["a prior issued notice", "ISSUED", false],
+    ["a prior paid notice", "PAID", false],
+    ["a prior referred notice", "REFERRED", false],
+    ["a prior warning", "WARNING", false],
+    ["a prior voided notice", "VOID_PAID_BEFORE_NOTICE", true],
+    ["a prior waived notice", "WAIVED", true],
+    ["a prior cancelled notice", "CANCELLED", true],
+    ["a prior parking-paid cancellation", "CANCELLED_PARKING_PAID", true],
+  ])("with %s, first offence = %s", (_n, outcome, first) => {
+    const history: OffenceRecord[] = [{ plate: key.plate, outcome }];
+    expect(isFirstOffence(history, key.plate)).toBe(first);
+    expect(submit(warnCtx(history)).ok).toBe(!first);
+  });
+
+  it("another plate's history does not count", () => {
+    expect(submit(warnCtx([{ plate: "XX0000", outcome: "ISSUED" }])).ok).toBe(false);
+  });
+
+  it("with the setting off, history is ignored and a notice is issued", () => {
+    expect(submit(ctx({ offenceHistory: [] })).ok).toBe(true);
   });
 });
 

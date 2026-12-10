@@ -96,6 +96,31 @@ export interface NoticeContext {
   policy: EnforcementPolicy;
   /** Keys of notices already issued; used only by SUBMITTED to block duplicates. */
   existingNotices?: readonly NoticeKey[];
+  /**
+   * The plate's enforcement history at this operator, across all zones and with no time window.
+   * Required by SUBMITTED when `policy.firstOffenceWarning` is on (never silently issue a penalty
+   * because the history was not supplied).
+   */
+  offenceHistory?: readonly OffenceRecord[];
+}
+
+/** A prior outcome for a plate; "WARNING" is a first-offence warning issued earlier. */
+export interface OffenceRecord {
+  plate: string;
+  outcome: NoticeStatus | "WARNING";
+}
+
+/** Outcomes that do not count as a prior offence: the notice was voided, cancelled or waived. */
+const NOT_AN_OFFENCE: readonly OffenceRecord["outcome"][] = [
+  "VOID_PAID_BEFORE_NOTICE",
+  "CANCELLED_PARKING_PAID",
+  "CANCELLED",
+  "WAIVED",
+];
+
+/** True when the plate has no earlier offence (a prior warning counts as one). */
+export function isFirstOffence(history: readonly OffenceRecord[], plate: string): boolean {
+  return !history.some((h) => h.plate === plate && !NOT_AN_OFFENCE.includes(h.outcome));
 }
 
 export type NoticeTransition = Transition<NoticeState, NoticeEffect>;
@@ -282,6 +307,23 @@ function submit(
       "DUPLICATE_NOTICE",
       "a notice for this plate, zone and overstay already exists",
     );
+  }
+  if (policy.firstOffenceWarning) {
+    if (ctx.offenceHistory === undefined) {
+      return reject(
+        "INVALID_EVENT",
+        "OFFENCE_HISTORY_REQUIRED",
+        "the policy allows a first-offence warning, so the plate's offence history is needed",
+      );
+    }
+    if (isFirstOffence(ctx.offenceHistory, event.key.plate)) {
+      // No notice is issued. The caller records a "WARNING" outcome for the plate (§7.3).
+      return reject(
+        "NOT_ALLOWED",
+        "FIRST_OFFENCE_WARNING",
+        "first offence: issue a warning instead of a penalty notice",
+      );
+    }
   }
   return accept({
     status: "ISSUED",

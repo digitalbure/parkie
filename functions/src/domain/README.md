@@ -52,6 +52,12 @@ These were not in the design doc and were settled before building:
 6. **"Dispute clock stops while open"** pauses the payment, escalation and referral deadlines: time spent in
    `DISPUTED` is added to them on rejection. The 14-day dispute window and the pay-after-booking window are
    not paused.
+7. **First-offence warning** (`policy.firstOffenceWarning`): a plate's earlier outcomes at the same operator
+   (all zones, no time window) are passed in `ctx.offenceHistory`. Voided, waived and cancelled notices do not
+   count; issued, paid, escalated, referred and disputed notices and earlier warnings do. A first offence returns
+   a rejection with reason `FIRST_OFFENCE_WARNING` (no notice); the caller records a `WARNING` outcome so the
+   next offence issues a notice. If the setting is on and no history is supplied the submission is rejected
+   (`OFFENCE_HISTORY_REQUIRED`), never issued by default.
 
 ## Interpretations to confirm
 
