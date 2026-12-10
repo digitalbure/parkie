@@ -46,6 +46,11 @@ export interface PolicyParams {
   referralAfterDays: number;
   /** Driver may dispute within this many days of issue. */
   disputeWindowDays: number;
+  /**
+   * Design §4.2: "End parking early (if the operator refunds unused time)". When false (the default) the
+   * driver cannot end a session early for money back. Policies stored before this field existed read as false.
+   */
+  refundOnEarlyEnd: boolean;
   /** First-offence warning instead of a notice (§7.3 "if the operator allows it"). */
   firstOffenceWarning: boolean;
   /**

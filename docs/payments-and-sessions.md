@@ -28,6 +28,34 @@ policy), so this branch is stacked on `feat/domain-core`.
 - **Any signed-in driver may pay for any valid plate.** The payment records the payer (`ownerUserId`); the
   session is stamped with the vehicle's registered owner (`null` if unregistered) and the payer (`payerUid`).
 
+- **Extending prices the added time as its own stay, starting where the paid time ends** (rate table in force now).
+  The extra time gets no second free period and no second minimum charge. The whole stay is held to the table's
+  maximum stay.
+- **Ending early refunds whole unused units only.** Refund = amount paid minus the price of the time used, where
+  every started billing unit counts as used; never more than was paid. The time used is priced **per paid piece**
+  (the first stay from its start, each extension from the end it was priced from), so a unit an extension has
+  already started is not refunded. It is offered only when the operator's
+  policy sets `refundOnEarlyEnd` (new, versioned, default off; policies stored before it existed read as off).
+  Manual Finance/Admin refunds and a two-person approval threshold are a later slice.
+
+## Extend and end early
+
+- `extendParkingSession` (callable): validates, prices on the server, records a `PENDING` payment of kind `EXTEND`
+  with `targetSessionId`, asks the provider for a checkout. The end only moves when the callback confirms it
+  (`confirmAndExtend`, one transaction): same session id, end = old end + added time, `amountCents` and
+  `paymentIds` grow, `EXPIRING` goes back to `ACTIVE`. New jobs are scheduled for the new end. If the session ran
+  out before the money arrived, or its end moved on since the quote (another extension was confirmed first, so the
+  tariff for these minutes may differ), the payment is held as `REVIEW` (`SESSION_NOT_EXTENDABLE`) for a manual
+  refund. Each extension payment stores `quotedStartAt`, the end it was priced from.
+- Jobs carry the `endAt` they were scheduled for. A reminder for an end that has since been extended is dropped,
+  and a tick's write is compare-and-set on status **and** end, so a late tick cannot undo an extension.
+- `endParkingSessionEarly` (callable): the driver who paid, `ACTIVE` sessions only (the state machine). In one
+  transaction it sets the session `ENDED`, creates `refunds/{sessionId}-early-{paymentId}` records (one per paying
+  payment, each capped at its own amount) and appends an `auditLog` entry. Then it
+  calls the provider, idempotent on the refund id. If the provider is down the refund stays `PENDING`; repeating the
+  call finishes it without a second refund.
+- `refunds` is a server-only collection (no client rules), like `auditLog`.
+
 ## Interpretations to confirm
 
 - A stay that costs nothing (inside the free period) is refused with `NOTHING_TO_PAY`.
@@ -35,6 +63,10 @@ policy), so this branch is stacked on `feat/domain-core`.
   extending is a separate flow. The check is not atomic with the payment, so two simultaneous checkouts for the
   same plate can both succeed; the second would then have to be treated as an extension.
 - The session records the policy version in force at confirmation; the rate table version is the one quoted.
+- Ending early is offered to the paying driver only (the refund goes to their payment method), not the vehicle owner.
+- Daily caps apply per priced piece, so a stay extended across a capped day can pay the cap once per piece.
+  Refunds are priced per piece too, so they follow what each piece actually cost.
+- A session in `EXPIRING` cannot be ended early (the state machine allows it from `ACTIVE` only).
 - Reminder jobs are scheduled but only log: there is no notification channel (FCM/SMS) yet.
 
 ## Provider
@@ -52,6 +84,6 @@ to the `sessions` read rule and is not made here because that file belongs to th
 
 ## Not done yet
 
-Extending and ending a session early (with refunds), delayed-booking payment from GRACE, nightly reconciliation,
-refunds, per-provider fee records beyond `feesCents`, and a permanent emulator test for the adapters (checked
+Manual (Finance/Admin) refunds and approvals, a provider-declined refund state, delayed-booking payment from
+GRACE, nightly reconciliation, per-provider fee records beyond `feesCents`, and a permanent emulator test for the adapters (checked
 once against the Firestore emulator, including two concurrent callbacks producing one session).

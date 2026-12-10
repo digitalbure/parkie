@@ -8,7 +8,7 @@ import type { CheckoutPorts, PaymentRecord, ProviderCheckout } from "./types";
 /** A sanity ceiling; the rate table's own max stay applies as well. */
 export const MAX_DURATION_MINUTES = 7 * 24 * 60;
 
-const ORDER_ID = /^[A-Za-z0-9_-]{8,64}$/;
+export const ORDER_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
 export interface CheckoutInput {
   /** Client-generated idempotency key (UUID): a retried request with the same id returns the same order. */
@@ -144,7 +144,7 @@ export async function createCheckout(
   return startProviderCheckout(p, payment);
 }
 
-async function startProviderCheckout(
+export async function startProviderCheckout(
   p: CheckoutPorts,
   order: PaymentRecord,
 ): Promise<{ ok: true; payment: PaymentRecord; checkout: ProviderCheckout }> {

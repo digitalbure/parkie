@@ -24,6 +24,7 @@ export function defaultPolicyParams(
     referralAfterDays: 56,
     disputeWindowDays: 14,
     firstOffenceWarning: false,
+    refundOnEarlyEnd: false,
   };
 }
 

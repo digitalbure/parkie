@@ -18,6 +18,15 @@ export async function createSandboxCheckout(order: PaymentRecord): Promise<Provi
   return { providerRef: `sandbox-${order.orderId}` };
 }
 
+/** The sandbox refunds instantly and is idempotent on the refund id by construction. */
+export async function createSandboxRefund(
+  _payment: PaymentRecord,
+  _amountCents: number,
+  refundId: string,
+): Promise<{ providerRef: string }> {
+  return { providerRef: `sandbox-refund-${refundId}` };
+}
+
 export type ParseResult = { ok: true; callback: ProviderCallback } | { ok: false; reason: string };
 
 /** Verifies the signature first, then parses; nothing in the body is trusted before the signature checks out. */

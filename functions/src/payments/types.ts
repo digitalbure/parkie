@@ -38,6 +38,12 @@ export interface PaymentRecord {
   /** Set once confirmed: the session this payment started (equal to the orderId). */
   sessionId?: string;
   reviewReason?: string;
+  /** START (default when absent) opens a session; EXTEND adds time to `targetSessionId`. */
+  kind?: "START" | "EXTEND";
+  /** EXTEND only: the session being extended. */
+  targetSessionId?: string;
+  /** EXTEND only: the session end this extension was priced from; a confirmation at any other end is stale. */
+  quotedStartAt?: number;
   /** Hosted checkout URL from the provider, kept so a retry can return it. */
   checkoutUrl?: string;
   createdAt: number;
@@ -79,6 +85,33 @@ export interface ScheduledJob {
   sessionId: string;
   kind: JobKind;
   at: number;
+  /** The session end this job was scheduled for; a job outlived by an extension is stale. */
+  endAt: number;
+}
+
+/** `refunds/{id}`: money going back to the original payment. Server-only; never edited except to settle. */
+export interface RefundRecord {
+  /** Deterministic (`<sessionId>-early-<paymentId>`), so a retry cannot refund twice. */
+  id: string;
+  operatorId: string;
+  sessionId: string;
+  paymentId: string;
+  amountCents: number;
+  reason: "EARLY_END";
+  status: "PENDING" | "SUCCEEDED";
+  requestedBy: string;
+  providerRef?: string;
+  createdAt: number;
+  settledAt?: number;
+}
+
+/** Same shape the auth service appends to `auditLog`. */
+export interface AuditEntry {
+  operatorId: string;
+  actorUid: string;
+  action: string;
+  details: Record<string, string | number | null>;
+  at: number;
 }
 
 /** What a payment provider adapter returns when a checkout is created. */
@@ -100,6 +133,9 @@ export interface ProviderCallback {
 export type ConfirmOutcome =
   | { kind: "STARTED"; payment: PaymentRecord; session: SessionRecord }
   | { kind: "ALREADY_CONFIRMED"; payment: PaymentRecord; session: SessionRecord }
+  | { kind: "EXTENDED"; payment: PaymentRecord; session: SessionRecord }
+  /** The payment arrived but its session can no longer be extended (ended, expired or gone). */
+  | { kind: "NOT_EXTENDABLE"; reason: string }
   | { kind: "NOT_FOUND" }
   | { kind: "BAD_STATE"; status: PaymentStatus };
 
@@ -117,6 +153,7 @@ export interface CheckoutPorts {
     getVehicleOwner(plate: string): Promise<string | null>;
   };
   sessions: {
+    get(id: string): Promise<SessionRecord | undefined>;
     /** An ACTIVE or EXPIRING session for this plate in this zone, if any. */
     findOpen(operatorId: string, zoneId: string, plate: string): Promise<SessionRecord | undefined>;
   };
@@ -152,9 +189,56 @@ export interface ConfirmPorts {
       confirmation: { providerRef: string; feesCents?: number; confirmedAt: number },
       session: SessionRecord,
     ): Promise<ConfirmOutcome>;
+    /**
+     * Atomic and idempotent: confirms an EXTEND payment and writes the session `extend` returns, in one
+     * transaction. `extend` is pure and may run more than once; it returns the new session or a reason it
+     * cannot be extended. An already CONFIRMED payment returns the stored session untouched.
+     */
+    confirmAndExtend(
+      orderId: string,
+      confirmation: { providerRef: string; feesCents?: number; confirmedAt: number },
+      extend: (session: SessionRecord) => SessionRecord | { reject: string },
+    ): Promise<ConfirmOutcome>;
   };
   scheduler: {
     /** Idempotent: the same job is never queued twice. */
     schedule(jobs: ScheduledJob[]): Promise<void>;
+  };
+}
+
+export interface EndEarlyPorts {
+  now(): number;
+  provider: {
+    /** Refunds `amountCents` to the original method. Idempotent on `refundId`; throws if it could not. */
+    refund(
+      payment: PaymentRecord,
+      amountCents: number,
+      refundId: string,
+    ): Promise<{ providerRef?: string }>;
+  };
+  catalog: {
+    getPolicyVersions(operatorId: string): Promise<EnforcementPolicy[]>;
+    getRateTableVersions(operatorId: string, rateTableId: string): Promise<RateTable[]>;
+  };
+  sessions: {
+    get(id: string): Promise<SessionRecord | undefined>;
+    /**
+     * Atomic compare-and-set: only if the session is still in `expected` (status and end), writes `next`, creates
+     * the refund records and appends the audit entry. False if the session moved meanwhile.
+     */
+    endWithRefunds(
+      id: string,
+      expected: { status: SessionRecord["status"]; endAt: number },
+      next: SessionRecord,
+      refunds: RefundRecord[],
+      audit: AuditEntry,
+    ): Promise<boolean>;
+  };
+  payments: {
+    getMany(ids: string[]): Promise<PaymentRecord[]>;
+  };
+  refunds: {
+    forSession(sessionId: string): Promise<RefundRecord[]>;
+    settle(id: string, providerRef: string | undefined, settledAt: number): Promise<void>;
   };
 }
