@@ -177,6 +177,9 @@ async function confirmExtension(
       // The session keeps the rules it started under.
       const applied = policies.find((x) => x.version === session.policyVersion) ?? fallback;
       if (session.endAt <= now) return { reject: "SESSION_ENDED" };
+      // Priced from an end the session has since moved past (another extension landed first): the tariff
+      // for these minutes may differ, so do not apply it; hold the payment for a manual refund.
+      if (session.endAt !== payment.quotedStartAt) return { reject: "STALE_QUOTE" };
       const r = transitionSession(
         session,
         { type: "EXTENDED", newEndAt: session.endAt + payment.durationMinutes * MINUTE_MS },

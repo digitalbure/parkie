@@ -32,7 +32,9 @@ policy), so this branch is stacked on `feat/domain-core`.
   The extra time gets no second free period and no second minimum charge. The whole stay is held to the table's
   maximum stay.
 - **Ending early refunds whole unused units only.** Refund = amount paid minus the price of the time used, where
-  every started billing unit counts as used; never more than was paid. It is offered only when the operator's
+  every started billing unit counts as used; never more than was paid. The time used is priced **per paid piece**
+  (the first stay from its start, each extension from the end it was priced from), so a unit an extension has
+  already started is not refunded. It is offered only when the operator's
   policy sets `refundOnEarlyEnd` (new, versioned, default off; policies stored before it existed read as off).
   Manual Finance/Admin refunds and a two-person approval threshold are a later slice.
 
@@ -42,12 +44,14 @@ policy), so this branch is stacked on `feat/domain-core`.
   with `targetSessionId`, asks the provider for a checkout. The end only moves when the callback confirms it
   (`confirmAndExtend`, one transaction): same session id, end = old end + added time, `amountCents` and
   `paymentIds` grow, `EXPIRING` goes back to `ACTIVE`. New jobs are scheduled for the new end. If the session ran
-  out before the money arrived, the payment is held as `REVIEW` (`SESSION_NOT_EXTENDABLE`) for a manual refund.
+  out before the money arrived, or its end moved on since the quote (another extension was confirmed first, so the
+  tariff for these minutes may differ), the payment is held as `REVIEW` (`SESSION_NOT_EXTENDABLE`) for a manual
+  refund. Each extension payment stores `quotedStartAt`, the end it was priced from.
 - Jobs carry the `endAt` they were scheduled for. A reminder for an end that has since been extended is dropped,
   and a tick's write is compare-and-set on status **and** end, so a late tick cannot undo an extension.
 - `endParkingSessionEarly` (callable): the driver who paid, `ACTIVE` sessions only (the state machine). In one
-  transaction it sets the session `ENDED`, creates `refunds/{sessionId}-early-{paymentId}` records (split over the
-  payments that paid for it, newest first, each capped at its own amount) and appends an `auditLog` entry. Then it
+  transaction it sets the session `ENDED`, creates `refunds/{sessionId}-early-{paymentId}` records (one per paying
+  payment, each capped at its own amount) and appends an `auditLog` entry. Then it
   calls the provider, idempotent on the refund id. If the provider is down the refund stays `PENDING`; repeating the
   call finishes it without a second refund.
 - `refunds` is a server-only collection (no client rules), like `auditLog`.

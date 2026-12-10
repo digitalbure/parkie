@@ -1,6 +1,7 @@
-import { priceSession } from "../domain/pricing";
+import { priceSession, type RateTable } from "../domain/pricing";
 import { transitionSession } from "../domain/session-state";
 import { MINUTE_MS } from "../domain/time";
+import { withoutStartAllowances } from "./extend";
 import { fail, type Result } from "./result";
 import type {
   AuditEntry,
@@ -20,26 +21,6 @@ export interface EndEarlyResult {
   refundCents: number;
   /** PENDING means the provider has not confirmed yet; calling again retries it safely. */
   refundStatus: "NONE" | "PENDING" | "SUCCEEDED";
-}
-
-/**
- * Splits the refund over the payments that paid for the session, newest first, never more than a payment's own
- * amount, so every refund goes back to the method that was used.
- */
-export function allocateRefund(
-  payments: readonly PaymentRecord[],
-  refundCents: number,
-): { payment: PaymentRecord; amountCents: number }[] {
-  const newestFirst = [...payments].sort((a, b) => (b.confirmedAt ?? 0) - (a.confirmedAt ?? 0));
-  const out: { payment: PaymentRecord; amountCents: number }[] = [];
-  let left = refundCents;
-  for (const payment of newestFirst) {
-    if (left <= 0) break;
-    const amountCents = Math.min(left, payment.amountCents);
-    if (amountCents > 0) out.push({ payment, amountCents });
-    left -= amountCents;
-  }
-  return out;
 }
 
 /**
@@ -108,34 +89,61 @@ export async function endSessionEarly(
     );
   }
 
-  const tables = await p.catalog.getRateTableVersions(session.operatorId, session.rateTableId);
-  const table = tables.find((t) => t.version === session.rateTableVersion);
-  if (!table) return fail("FAILED_PRECONDITION", "NO_RATE_TABLE", "rate table version not found");
-  const usedMinutes = Math.max(1, Math.ceil((now - session.startAt) / MINUTE_MS));
-  const used = priceSession({
-    table,
-    vehicleClass: session.vehicleClass,
-    startMs: session.startAt,
-    durationMinutes: usedMinutes,
-  });
-  if (!used.ok) return fail("FAILED_PRECONDITION", "PRICING_FAILED", used.error.message);
-  const refundCents = Math.min(
-    session.amountCents,
-    Math.max(0, session.amountCents - used.quote.totalCents),
-  );
-
-  const payments = refundCents > 0 ? await p.payments.getMany(session.paymentIds) : [];
-  const refunds: RefundRecord[] = allocateRefund(payments, refundCents).map((a) => ({
-    id: `${session.id}-early-${a.payment.orderId}`,
-    operatorId: session.operatorId,
-    sessionId: session.id,
-    paymentId: a.payment.orderId,
-    amountCents: a.amountCents,
-    reason: "EARLY_END",
-    status: "PENDING",
-    requestedBy: caller.uid,
-    createdAt: now,
-  }));
+  // Each paid piece (the first stay, then each extension from the end it was priced from) is billed as it was
+  // bought, so a unit an extension has already started counts as used.
+  const payments = await p.payments.getMany(session.paymentIds);
+  const tableCache = new Map<string, RateTable[]>();
+  const pieces: { payment: PaymentRecord; refundCents: number; usedCents: number }[] = [];
+  let usedMinutes = 0;
+  for (const payment of payments) {
+    const isExtension = payment.kind === "EXTEND";
+    const from = isExtension ? payment.quotedStartAt : session.startAt;
+    if (from === undefined) {
+      return fail(
+        "FAILED_PRECONDITION",
+        "PIECE_START_UNKNOWN",
+        "an extension has no recorded start",
+      );
+    }
+    const elapsed = Math.min(now - from, payment.durationMinutes * MINUTE_MS);
+    let usedCents = 0;
+    if (elapsed > 0) {
+      const minutes = Math.ceil(elapsed / MINUTE_MS);
+      const key = payment.rateTableId;
+      if (!tableCache.has(key)) {
+        tableCache.set(key, await p.catalog.getRateTableVersions(session.operatorId, key));
+      }
+      const table = tableCache.get(key)!.find((t) => t.version === payment.rateTableVersion);
+      if (!table)
+        return fail("FAILED_PRECONDITION", "NO_RATE_TABLE", "rate table version not found");
+      const priced = priceSession({
+        table: isExtension ? withoutStartAllowances(table) : table,
+        vehicleClass: session.vehicleClass,
+        startMs: from,
+        durationMinutes: minutes,
+      });
+      if (!priced.ok) return fail("FAILED_PRECONDITION", "PRICING_FAILED", priced.error.message);
+      usedCents = Math.min(priced.quote.totalCents, payment.amountCents);
+      if (!isExtension) usedMinutes = minutes;
+    }
+    pieces.push({ payment, usedCents, refundCents: payment.amountCents - usedCents });
+  }
+  // Newest payment first, so the extension is refunded before the original stay.
+  pieces.sort((x, y) => (y.payment.confirmedAt ?? 0) - (x.payment.confirmedAt ?? 0));
+  const usedTotal = pieces.reduce((n, x) => n + x.usedCents, 0);
+  const refunds: RefundRecord[] = pieces
+    .filter((x) => x.refundCents > 0)
+    .map((x) => ({
+      id: `${session.id}-early-${x.payment.orderId}`,
+      operatorId: session.operatorId,
+      sessionId: session.id,
+      paymentId: x.payment.orderId,
+      amountCents: x.refundCents,
+      reason: "EARLY_END" as const,
+      status: "PENDING" as const,
+      requestedBy: caller.uid,
+      createdAt: now,
+    }));
   const refunded = refunds.reduce((n, r) => n + r.amountCents, 0);
 
   const next: SessionRecord = { ...session, ...ended.state };
@@ -147,7 +155,7 @@ export async function endSessionEarly(
       sessionId: session.id,
       paidCents: session.amountCents,
       usedMinutes,
-      usedCents: used.quote.totalCents,
+      usedCents: usedTotal,
       refundCents: refunded,
     },
     at: now,

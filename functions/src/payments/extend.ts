@@ -152,6 +152,7 @@ export async function createExtensionCheckout(
     status: "PENDING",
     kind: "EXTEND",
     targetSessionId: session.id,
+    quotedStartAt: session.endAt,
     amountCents: priced.quote.totalCents,
     ownerUserId: caller.uid,
     plate: session.plate,

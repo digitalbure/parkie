@@ -1,10 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { createCheckout } from "./checkout";
 import { confirmPayment } from "./confirm";
-import { allocateRefund, endSessionEarly } from "./end-early";
+import { endSessionEarly } from "./end-early";
 import { createExtensionCheckout } from "./extend";
 import { HOUR, T0, makeWorld, policy, rateTable } from "./test-support";
-import type { PaymentRecord } from "./types";
 import { MINUTE_MS } from "../domain/time";
 
 const driver = { uid: "driver1" };
@@ -236,6 +235,27 @@ describe("confirming an extension", () => {
     expect(world.w.sessions.get("order-0001")).toEqual(before);
   });
 
+  it("an extension priced from an end the session has since moved past is held for review", async () => {
+    // two checkouts are open before either is paid: both are priced from the same end
+    await createExtensionCheckout(world.checkout, driver, extendInput({ orderId: "order-0002" }));
+    await createExtensionCheckout(world.checkout, driver, extendInput({ orderId: "order-0003" }));
+    const pay = (orderId: string) =>
+      confirmPayment(world.confirm, {
+        orderId,
+        providerRef: `p-${orderId}`,
+        outcome: "SUCCESS",
+        amountCents: 150,
+      });
+    expect(await pay("order-0002")).toMatchObject({ ok: true, outcome: "EXTENDED" });
+    const afterFirst = { ...world.w.sessions.get("order-0001")! };
+    expect(await pay("order-0003")).toEqual({ ok: true, outcome: "REVIEW" });
+    expect(world.w.payments.get("order-0003")).toMatchObject({
+      status: "REVIEW",
+      reviewReason: "SESSION_NOT_EXTENDABLE: STALE_QUOTE",
+    });
+    expect(world.w.sessions.get("order-0001")).toEqual(afterFirst);
+  });
+
   it("a different amount from the provider is held for review", async () => {
     await createExtensionCheckout(world.checkout, driver, extendInput());
     const r = await confirmPayment(world.confirm, {
@@ -250,21 +270,6 @@ describe("confirming an extension", () => {
 });
 
 const refundPolicy = (on = true) => [{ ...policy(1, 0), refundOnEarlyEnd: on }];
-
-describe("allocateRefund", () => {
-  const pay = (id: string, amountCents: number, confirmedAt: number) =>
-    ({ orderId: id, amountCents, confirmedAt }) as PaymentRecord;
-  it("refunds newest payments first and never more than each paid", () => {
-    const out = allocateRefund([pay("a", 300, 1), pay("b", 150, 2)], 400);
-    expect(out.map((x) => [x.payment.orderId, x.amountCents])).toEqual([
-      ["b", 150],
-      ["a", 250],
-    ]);
-  });
-  it("returns nothing for a zero refund", () => {
-    expect(allocateRefund([pay("a", 300, 1)], 0)).toEqual([]);
-  });
-});
 
 describe("endSessionEarly", () => {
   let world: World;
@@ -326,6 +331,33 @@ describe("endSessionEarly", () => {
     expect(world.w.refundCalls).toEqual([
       { refundId: "order-0001-early-order-0002", amountCents: 150 },
       { refundId: "order-0001-early-order-0001", amountCents: 150 },
+    ]);
+  });
+
+  it("counts a unit an extension has already started as used (90 + 30 minutes, ended at 100)", async () => {
+    world = makeWorld();
+    world.w.policies = refundPolicy();
+    await startSession(world, 90, 300); // 2 started units
+    world.w.time = START + 10 * MINUTE_MS;
+    await extend(world, 30, 150); // priced from the old end, 1 unit
+    world.w.time = START + 100 * MINUTE_MS;
+    expect(await end()).toEqual({
+      ok: true,
+      sessionId: "order-0001",
+      refundCents: 0,
+      refundStatus: "NONE",
+    });
+    expect(world.w.refunds.size).toBe(0);
+  });
+
+  it("refunds only the pieces not yet started: an extension that has not begun comes back whole", async () => {
+    world.w.time = START + 10 * MINUTE_MS;
+    await extend(world); // 1 h from START+120
+    world.w.time = START + 70 * MINUTE_MS; // 2nd unit of the first stay started, extension not begun
+    const r = await end();
+    expect(r).toMatchObject({ ok: true, refundCents: 150 });
+    expect(world.w.refundCalls).toEqual([
+      { refundId: "order-0001-early-order-0002", amountCents: 150 },
     ]);
   });
 

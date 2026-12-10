@@ -42,6 +42,8 @@ export interface PaymentRecord {
   kind?: "START" | "EXTEND";
   /** EXTEND only: the session being extended. */
   targetSessionId?: string;
+  /** EXTEND only: the session end this extension was priced from; a confirmation at any other end is stale. */
+  quotedStartAt?: number;
   /** Hosted checkout URL from the provider, kept so a retry can return it. */
   checkoutUrl?: string;
   createdAt: number;
