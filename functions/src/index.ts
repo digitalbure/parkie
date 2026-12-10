@@ -18,3 +18,6 @@ export {
   paymentCallback,
   sessionJobs,
 } from "./payments/firebase";
+
+// Enforcement: check a car, Book Now and first-offence warning (design §7, §10).
+export { checkCarStatus, issueParkingNotice } from "./enforcement/firebase";
