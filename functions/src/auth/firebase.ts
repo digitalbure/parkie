@@ -80,6 +80,13 @@ export function firebasePorts(): AuthPorts {
           const snap = await tx.get(ref);
           if (!snap.exists) return "NOT_FOUND" as const;
           const current = snap.data() as StaffRecord;
+          if (current.status !== "active") {
+            // A deactivation may have committed after the caller read the record. Never change (or re-grant
+            // claims to) a disabled member; a repeated deactivation is a harmless no-op.
+            return patch.role === undefined && patch.status === "disabled"
+              ? current
+              : ("NOT_FOUND" as const);
+          }
           const nextRole = patch.role ?? current.role;
           const demoting =
             current.status === "active" &&

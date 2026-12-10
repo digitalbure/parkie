@@ -25,6 +25,7 @@ function makeWorld(over: { requireMfa?: boolean } = {}) {
     audit: [] as AuditEntry[],
     mails: [] as StaffInvite[],
     calls: [] as string[],
+    beforeChange: undefined as (() => void) | undefined,
   };
   const ports: AuthPorts = {
     now: () => w.time,
@@ -67,8 +68,11 @@ function makeWorld(over: { requireMfa?: boolean } = {}) {
         return true;
       },
       async changeStaff(uid, patch, now) {
+        w.beforeChange?.();
         const s = w.staff.get(uid);
         if (!s) return "NOT_FOUND";
+        if (s.status !== "active")
+          return patch.role === undefined && patch.status === "disabled" ? s : "NOT_FOUND";
         const next = { ...s, ...patch, updatedAt: now };
         const admins = [...w.staff.values()].filter(
           (x) => x.operatorId === s.operatorId && x.role === "admin" && x.status === "active",
@@ -397,7 +401,6 @@ describe("changeRole", () => {
       "ROLE_NOT_ASSIGNABLE",
     ],
     ["changing own role", admin, { uid: "adm1", role: "viewer", reason: "x" }, "SELF_CHANGE"],
-    ["no change", admin, { uid: "off1", role: "officer", reason: "x" }, "NO_CHANGE"],
     ["an unknown member", admin, { uid: "ghost", role: "viewer", reason: "x" }, "STAFF_NOT_FOUND"],
     [
       "another operator's admin",
@@ -412,6 +415,46 @@ describe("changeRole", () => {
     });
     expect(world.w.claims.size).toBe(0);
     expect(world.w.audit).toHaveLength(0);
+  });
+
+  it("a retry with the same role finishes a change whose claim sync failed", async () => {
+    // First attempt: the record is saved, then the claims call fails.
+    const failing = {
+      ...world.ports,
+      directory: {
+        ...world.ports.directory,
+        setStaffClaims: async () => {
+          throw new Error("auth down");
+        },
+      },
+    };
+    await expect(
+      changeRole(failing, admin, { uid: "sup1", role: "finance", reason: "move" }),
+    ).rejects.toThrow("auth down");
+    expect(world.w.staff.get("sup1")?.role).toBe("finance");
+    expect(world.w.claims.has("sup1")).toBe(false);
+    // Retry with the same request: claims and sessions are reconciled from the stored record.
+    expect(
+      (await changeRole(world.ports, admin, { uid: "sup1", role: "finance", reason: "retry" })).ok,
+    ).toBe(true);
+    expect(world.w.claims.get("sup1")).toEqual({ operatorId: "opA", role: "finance" });
+    expect(world.w.revoked).toContain("sup1");
+  });
+
+  it("a deactivation that lands between the read and the write wins: no claims are restored", async () => {
+    world.w.beforeChange = () => {
+      const s = world.w.staff.get("off1")!;
+      world.w.staff.set("off1", { ...s, status: "disabled" });
+      world.w.claims.set("off1", null);
+    };
+    expect(
+      await changeRole(world.ports, admin, { uid: "off1", role: "viewer", reason: "x" }),
+    ).toMatchObject({
+      ok: false,
+      error: { reason: "STAFF_NOT_FOUND" },
+    });
+    expect(world.w.claims.get("off1")).toBeNull();
+    expect(world.w.staff.get("off1")).toMatchObject({ status: "disabled", role: "officer" });
   });
 
   it("never demotes the last active admin", async () => {

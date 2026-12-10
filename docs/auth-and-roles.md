@@ -50,6 +50,7 @@ Claim changes only reach a client after its ID token refreshes, hence the sessio
 - Platform Ops / Super admin can invite only an operator's first admin; they cannot change or deactivate staff.
 - An invite email that is still pending blocks a second invite to the same address until it expires or is revoked.
 - Re-inviting a deactivated member re-activates them with the new role.
+- A role-change request with the member's current role is accepted and re-syncs claims and sessions from the stored record, so a retry can finish a change whose claim update failed.
 
 ## Not done yet
 

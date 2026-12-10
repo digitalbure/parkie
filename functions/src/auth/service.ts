@@ -241,10 +241,9 @@ export async function changeRole(
     return fail("NOT_FOUND", "STAFF_NOT_FOUND", "no such active staff member");
   const d = canManage(caller, target, input.role);
   if (!d.allowed) return fail("PERMISSION_DENIED", d.reason, d.message);
-  if (target.role === input.role) {
-    return fail("FAILED_PRECONDITION", "NO_CHANGE", "the member already has that role");
-  }
-
+  // A same-role request is deliberately allowed: it is how a retry finishes a change whose claim sync or
+  // session revocation failed after the record was saved (the claims would otherwise stay stale).
+  // The store write is idempotent, and the claims always come from the stored record, never from the request.
   const updated = await p.store.changeStaff(target.uid, { role: input.role }, p.now());
   if (updated === "NOT_FOUND")
     return fail("NOT_FOUND", "STAFF_NOT_FOUND", "no such active staff member");
