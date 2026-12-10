@@ -50,3 +50,4 @@ emulator-data/
 service-account*.json
 google-services.json
 GoogleService-Info.plist
+*-debug.log
