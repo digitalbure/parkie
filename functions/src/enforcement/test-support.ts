@@ -3,6 +3,7 @@ import { createPolicy } from "../domain/policy";
 import type { EnforcementPolicy } from "../domain/policy";
 import type { OffenceRecord } from "../domain/notice-state";
 import type { AuditEntry, SessionRecord } from "../payments/types";
+import { fitsHistory } from "./issue-notice";
 import type {
   EnforcementPorts,
   IssueOutcome,
@@ -74,6 +75,8 @@ export function makeWorld() {
     keys: new Set<string>(),
     counters: new Map<string, number>(),
     audit: [] as AuditEntry[],
+    /** Uploaded evidence objects. `null` means every path counts as uploaded. */
+    uploaded: null as Set<string> | null,
   };
   const ports: EnforcementPorts = {
     now: () => w.time,
@@ -116,12 +119,22 @@ export function makeWorld() {
           .filter((r) => r.operatorId === op && r.plate === plate)
           .map((r) => ({ plate, outcome: r.kind === "NOTICE" ? r.status : ("WARNING" as const) }));
       },
-      async issue(record, numbering, audit): Promise<IssueOutcome> {
+      async issue(record, numbering, audit, guard): Promise<IssueOutcome> {
         const mine = w.records.get(record.id);
         if (mine) return { kind: "EXISTS", record: mine };
         const k = record.key;
         const key = `${record.operatorId}_${k.plate}_${k.zoneId}_${k.overstayId}`;
         if (w.keys.has(key)) return { kind: "DUPLICATE" };
+        if (guard?.firstOffenceWarning) {
+          const history = [...w.records.values()]
+            .filter((r) => r.operatorId === record.operatorId && r.plate === k.plate)
+            .map((r) => ({
+              plate: k.plate,
+              outcome: r.kind === "NOTICE" ? r.status : ("WARNING" as const),
+            }));
+          const fits = fitsHistory(record.kind, history, k.plate);
+          if (!fits.ok) return { kind: "HISTORY_CHANGED", firstOffence: fits.firstOffence };
+        }
         let stored: StoredRecord;
         if (record.kind === "NOTICE") {
           const ck = `${record.operatorId}_${numbering.year}`;
@@ -136,6 +149,11 @@ export function makeWorld() {
         w.keys.add(key);
         w.audit.push(audit);
         return { kind: "CREATED", record: stored };
+      },
+    },
+    evidence: {
+      async missing(paths) {
+        return w.uploaded ? paths.filter((x) => !w.uploaded!.has(x)) : [];
       },
     },
     scans: {

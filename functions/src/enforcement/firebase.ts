@@ -1,5 +1,6 @@
 import { getApps, initializeApp } from "firebase-admin/app";
 import { getFirestore, type Firestore } from "firebase-admin/firestore";
+import { getStorage } from "firebase-admin/storage";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import type { Entitlements } from "../domain/entitlements";
 import type { EnforcementPolicy } from "../domain/policy";
@@ -7,7 +8,7 @@ import type { OffenceRecord } from "../domain/notice-state";
 import type { ErrorCode } from "../payments/result";
 import type { SessionRecord, ZoneInfo } from "../payments/types";
 import { checkCar, type CheckCarInput } from "./check-car";
-import { issueNotice, type IssueInput } from "./issue-notice";
+import { fitsHistory, issueNotice, type IssueInput } from "./issue-notice";
 import type {
   Caller,
   EnforcementPorts,
@@ -114,7 +115,7 @@ export function enforcementPorts(): EnforcementPorts {
           ...warnings.map(() => ({ plate, outcome: "WARNING" as const })),
         ];
       },
-      async issue(record, numbering, audit): Promise<IssueOutcome> {
+      async issue(record, numbering, audit, guard): Promise<IssueOutcome> {
         return db().runTransaction(async (tx) => {
           const col = record.kind === "NOTICE" ? "notices" : "warnings";
           const ref = db().doc(`${col}/${record.id}`);
@@ -123,13 +124,43 @@ export function enforcementPorts(): EnforcementPorts {
             `noticeKeys/${record.operatorId}_${k.plate}_${k.zoneId}_${k.overstayId}`,
           );
           const counterRef = db().doc(`noticeCounters/${record.operatorId}_${numbering.year}`);
-          const [mine, claimed, counter] = await Promise.all([
+          // One marker per plate: every issue for the plate writes it, so two concurrent issues in different
+          // zones contend on this document and the second retries against the first one's history.
+          const markRef = db().doc(`plateOffenceMarks/${record.operatorId}_${k.plate}`);
+          const [mine, claimed, counter, mark] = await Promise.all([
             tx.get(ref),
             tx.get(keyRef),
             record.kind === "NOTICE" ? tx.get(counterRef) : Promise.resolve(undefined),
+            tx.get(markRef),
           ]);
+          void mark;
           if (mine.exists) return { kind: "EXISTS", record: mine.data() as StoredRecord };
           if (claimed.exists) return { kind: "DUPLICATE" };
+          if (guard?.firstOffenceWarning) {
+            const [ns, ws] = await Promise.all([
+              tx.get(
+                db()
+                  .collection("notices")
+                  .where("operatorId", "==", record.operatorId)
+                  .where("plate", "==", k.plate),
+              ),
+              tx.get(
+                db()
+                  .collection("warnings")
+                  .where("operatorId", "==", record.operatorId)
+                  .where("plate", "==", k.plate),
+              ),
+            ]);
+            const history: OffenceRecord[] = [
+              ...ns.docs.map((d) => ({
+                plate: k.plate,
+                outcome: (d.data() as NoticeRecord).status,
+              })),
+              ...ws.docs.map(() => ({ plate: k.plate, outcome: "WARNING" as const })),
+            ];
+            const fits = fitsHistory(record.kind, history, k.plate);
+            if (!fits.ok) return { kind: "HISTORY_CHANGED", firstOffence: fits.firstOffence };
+          }
           let stored: StoredRecord;
           if (record.kind === "NOTICE") {
             const next = ((counter?.data() as { next?: number } | undefined)?.next ?? 0) + 1;
@@ -140,9 +171,21 @@ export function enforcementPorts(): EnforcementPorts {
           }
           tx.create(ref, strip(stored));
           tx.create(keyRef, { recordId: record.id, kind: record.kind, at: record.issuedAt });
+          tx.set(markRef, {
+            operatorId: record.operatorId,
+            plate: k.plate,
+            lastRecordId: record.id,
+          });
           tx.create(db().collection("auditLog").doc(), strip(audit));
           return { kind: "CREATED", record: stored };
         });
+      },
+    },
+    evidence: {
+      async missing(paths) {
+        const bucket = getStorage(app()).bucket();
+        const found = await Promise.all(paths.map(async (p) => (await bucket.file(p).exists())[0]));
+        return paths.filter((_, i) => !found[i]);
       },
     },
     scans: {

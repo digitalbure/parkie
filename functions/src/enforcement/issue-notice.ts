@@ -1,5 +1,10 @@
 import { hasModule } from "../domain/entitlements";
-import { isFirstOffence, transitionNotice, MIN_EVIDENCE_PHOTOS } from "../domain/notice-state";
+import {
+  isFirstOffence,
+  transitionNotice,
+  MIN_EVIDENCE_PHOTOS,
+  type OffenceRecord,
+} from "../domain/notice-state";
 import { toPlate } from "../domain/plate";
 import { fijiLocal } from "../domain/time";
 import { fail, type Failure, type Result } from "../payments/result";
@@ -147,6 +152,16 @@ export async function issueNotice(
   const policy = s.policy;
   if (!policy) return fail("FAILED_PRECONDITION", "NO_POLICY", "no enforcement policy in force");
 
+  // The paths only prove a format. Every photo must really be uploaded before a notice rests on it.
+  const missing = await p.evidence.missing([...photos]);
+  if (missing.length > 0) {
+    return fail(
+      "FAILED_PRECONDITION",
+      "EVIDENCE_NOT_UPLOADED",
+      `${missing.length} evidence photo(s) have not been uploaded`,
+    );
+  }
+
   const vehicle = await p.catalog.getVehicle(plate.plate.normalised);
   const key = { plate: plate.plate.normalised, zoneId: zone.id, overstayId: s.overstayId };
   const history = policy.firstOffenceWarning
@@ -256,7 +271,22 @@ export async function issueNotice(
     record,
     { prefix, year: fijiLocal(now).date.slice(0, 4) },
     audit,
+    { firstOffenceWarning: policy.firstOffenceWarning },
   );
+  if (out.kind === "HISTORY_CHANGED") {
+    // Another officer recorded an offence for this plate between our read and the write.
+    return out.firstOffence
+      ? fail(
+          "FAILED_PRECONDITION",
+          "FIRST_OFFENCE_WARNING",
+          "first offence: issue a warning instead of a penalty notice",
+        )
+      : fail(
+          "FAILED_PRECONDITION",
+          "WARNING_NOT_ALLOWED",
+          "the plate has an earlier offence, so a warning is no longer allowed",
+        );
+  }
   if (out.kind === "DUPLICATE") {
     return fail(
       "ALREADY_EXISTS",
@@ -265,4 +295,18 @@ export async function issueNotice(
     );
   }
   return { ok: true, record: out.record, created: out.kind === "CREATED" };
+}
+
+/**
+ * Whether a record still fits the plate's history. Shared by the transaction in the Firebase adapter and the test
+ * fake, so both apply one rule. Only meaningful when the policy gives a first-offence warning.
+ */
+export function fitsHistory(
+  kind: "NOTICE" | "WARNING",
+  history: readonly OffenceRecord[],
+  plate: string,
+): { ok: true } | { ok: false; firstOffence: boolean } {
+  const first = isFirstOffence(history, plate);
+  const ok = kind === "WARNING" ? first : !first;
+  return ok ? { ok: true } : { ok: false, firstOffence: first };
 }

@@ -114,7 +114,12 @@ export type IssueOutcome =
   /** The same draft was already stored (a retry): its record, untouched. */
   | { kind: "EXISTS"; record: StoredRecord }
   /** Another notice or warning already covers this plate, zone and overstay. */
-  | { kind: "DUPLICATE" };
+  | { kind: "DUPLICATE" }
+  /**
+   * The plate's history, read inside the transaction, no longer fits the record: a warning needs a first
+   * offence and a notice must not be a first offence (when the policy gives a warning). Another officer got in first.
+   */
+  | { kind: "HISTORY_CHANGED"; firstOffence: boolean };
 
 export interface EnforcementPorts {
   now(): number;
@@ -149,7 +154,13 @@ export interface EnforcementPorts {
       record: NewRecord,
       numbering: { prefix: string; year: string },
       audit: AuditEntry,
+      /** With the first-offence rule on, the plate's history is rechecked inside the transaction. */
+      guard?: { firstOffenceWarning: boolean },
     ): Promise<IssueOutcome>;
+  };
+  evidence: {
+    /** Of these storage paths, the ones with no uploaded object. */
+    missing(paths: string[]): Promise<string[]>;
   };
   scans: {
     /** Idempotent on the scan id. */

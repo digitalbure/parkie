@@ -37,7 +37,12 @@ export async function situationFor(
   const day = `day-${fijiLocal(now).date}`;
 
   if (session) {
-    if (session.status === "GRACE") {
+    // A grace window that has run out (the tick has not caught up yet) no longer blocks anything:
+    // the session is treated as lapsed, like an EXPIRED one.
+    const graceOpen =
+      session.status === "GRACE" &&
+      (session.graceEndsAt === undefined || now <= session.graceEndsAt);
+    if (graceOpen) {
       return { status: "GRACE", session, overstayId: session.id, paidUntil: session.endAt, policy };
     }
     const running = session.status === "ACTIVE" || session.status === "EXPIRING";
@@ -48,7 +53,7 @@ export async function situationFor(
       const status = session.endAt - now <= threshold ? "EXPIRING" : "VALID";
       return { status, session, overstayId: session.id, paidUntil: session.endAt, policy };
     }
-    const lapsed = running || session.status === "EXPIRED";
+    const lapsed = running || session.status === "EXPIRED" || session.status === "GRACE";
     if (lapsed && now > session.endAt && now - session.endAt <= EXPIRED_LOOKBACK_MS) {
       return {
         status: "EXPIRED",

@@ -55,6 +55,16 @@ describe("checkCar status card", () => {
     ["expired", () => expired(), "EXPIRED"],
     ["a delayed booking running", () => session({ status: "GRACE" }), "GRACE"],
     [
+      "a delayed booking still inside its window",
+      () => session({ status: "GRACE", endAt: T0 - 10 * MIN, graceEndsAt: T0 + 5 * MIN }),
+      "GRACE",
+    ],
+    [
+      "a delayed booking whose window has run out (tick not run yet)",
+      () => session({ status: "GRACE", endAt: T0 - 30 * MIN, graceEndsAt: T0 - MIN }),
+      "EXPIRED",
+    ],
+    [
       "ended early by the driver",
       () => session({ status: "ENDED", endAt: T0 + 30 * MIN }),
       "NO_SESSION",
@@ -299,9 +309,49 @@ describe("issueNotice", () => {
     expect(world.w.records.size).toBe(0);
   });
 
+  it("issues once a delayed booking's window has run out, even if the tick has not run", async () => {
+    world.w.sessions = [session({ status: "GRACE", endAt: T0 - 30 * MIN, graceEndsAt: T0 - MIN })];
+    expect(await issue()).toMatchObject({ ok: true, record: { kind: "NOTICE" } });
+  });
+
   it("refuses while a delayed booking is running", async () => {
     world.w.sessions = [session({ status: "GRACE" })];
     expect(await issue()).toMatchObject({ ok: false, error: { reason: "DELAYED_BOOKING_OPEN" } });
+  });
+
+  describe("evidence must be uploaded", () => {
+    it("refuses a notice whose photos are not in storage, and stores nothing", async () => {
+      world.w.uploaded = new Set(["evidence/opA/draft-0001/plate.jpg"]);
+      expect(await issue()).toMatchObject({
+        ok: false,
+        error: { code: "FAILED_PRECONDITION", reason: "EVIDENCE_NOT_UPLOADED" },
+      });
+      expect(world.w.records.size).toBe(0);
+      expect(world.w.audit).toHaveLength(0);
+    });
+
+    it("issues when every photo is uploaded", async () => {
+      world.w.uploaded = new Set([
+        "evidence/opA/draft-0001/plate.jpg",
+        "evidence/opA/draft-0001/context.jpg",
+      ]);
+      expect(await issue()).toMatchObject({ ok: true, created: true });
+    });
+
+    it("applies to warnings too", async () => {
+      world.w.policies = [policy({ firstOffenceWarning: true })];
+      world.w.uploaded = new Set();
+      expect(await issue({ kind: "WARNING" })).toMatchObject({
+        ok: false,
+        error: { reason: "EVIDENCE_NOT_UPLOADED" },
+      });
+    });
+
+    it("a retried draft that is already stored is returned without another storage check", async () => {
+      await issue();
+      world.w.uploaded = new Set();
+      expect(await issue()).toMatchObject({ ok: true, created: false });
+    });
   });
 
   describe("evidence and confirmation", () => {
@@ -451,6 +501,47 @@ describe("issueNotice", () => {
         ok: true,
         record: { kind: "NOTICE" },
       });
+    });
+
+    /** A stored warning to reuse as another officer's record, taken out of the world again. */
+    const takeWarning = async () => {
+      const r = await warn({ draftId: "template" });
+      if (!r.ok) throw new Error("setup failed");
+      world.w.records.clear();
+      world.w.keys.clear();
+      world.w.audit.length = 0;
+      return r.record;
+    };
+
+    it("the history is rechecked at write time: a rival warning recorded after our read wins", async () => {
+      const tpl = await takeWarning();
+      const real = world.ports.notices.history;
+      world.ports.notices.history = async (op, plate) => {
+        const h = await real(op, plate); // we see no history ...
+        world.w.records.set("opA-rival", { ...tpl, id: "opA-rival" }); // ... then the rival lands
+        return h;
+      };
+      expect(await warn({ draftId: "draft-0002" })).toMatchObject({
+        ok: false,
+        error: { reason: "WARNING_NOT_ALLOWED" },
+      });
+      expect(world.w.records.has("opA-draft-0002")).toBe(false);
+    });
+
+    it("a notice is refused at write time if the earlier offence we saw has gone", async () => {
+      const tpl = await takeWarning();
+      world.w.records.set("opA-old", { ...tpl, id: "opA-old" });
+      const real = world.ports.notices.history;
+      world.ports.notices.history = async (op, plate) => {
+        const h = await real(op, plate); // we see an earlier offence ...
+        world.w.records.delete("opA-old"); // ... which is gone by the time we write
+        return h;
+      };
+      expect(await issue({ draftId: "draft-0002" })).toMatchObject({
+        ok: false,
+        error: { reason: "FIRST_OFFENCE_WARNING" },
+      });
+      expect(world.w.records.has("opA-draft-0002")).toBe(false);
     });
 
     it("a warning and a notice for the same overstay are duplicates", async () => {

@@ -16,13 +16,13 @@ Rules live in plain functions that take ports; `firebase.ts` is the thin Firesto
 
 Caller is field staff of the zone's operator (another operator's zone looks like it does not exist) · the operator has
 the `core` module (billing state never blocks it) · the draft's shape: ≥ 2 distinct photo paths under
-`evidence/<operatorId>/` (max 10, no traversal), confirmed plate, GPS, device, note ≤ 500 characters · the car has no
+`evidence/<operatorId>/` (max 10, no traversal), confirmed plate, GPS, device, note ≤ 500 characters · every photo path must be an object that is really in Cloud Storage (`EVIDENCE_NOT_UPLOADED` otherwise; the upload path and Storage rules are not built yet, so until then no notice can be issued outside tests) · the car has no
 paid session and no running delayed booking · the policy in force at the server's receipt time allows Book Now and
 knows the offence code (amount comes from the code, never the client) · first-offence warning rules · the overstay
 is not already covered (duplicate, from any officer). Then the notice is written with the policy version applied.
 
 Atomically in one transaction: the notice (or warning), its overstay key (`noticeKeys`, create-only, so two officers
-racing cannot both win), the per-operator number (`noticeCounters`) and the `auditLog` entry.
+racing cannot both win), the per-operator number (`noticeCounters`) and the `auditLog` entry. With the first-offence rule on, the plate's history is read again inside that transaction (and a per-plate marker, `plateOffenceMarks`, makes concurrent issues for one plate contend), so two officers in different zones cannot both record a "first" offence; the loser is refused with `WARNING_NOT_ALLOWED` or `FIRST_OFFENCE_WARNING`.
 
 ## Decisions confirmed with the product owner
 
@@ -39,7 +39,7 @@ racing cannot both win), the per-operator number (`noticeCounters`) and the `aud
 - A warning and a notice for the same overstay are duplicates; a warning counts as a prior offence (domain rule).
 - A retry of a stored draft returns the stored record even if things changed since; a draft id cannot be reused for
   another plate, zone, kind or officer.
-- `GRACE` (delayed booking) blocks Book Now with `DELAYED_BOOKING_OPEN`; the delayed-booking flow itself is not built.
+- `GRACE` (delayed booking) blocks Book Now with `DELAYED_BOOKING_OPEN` only while its window is open; once `graceEndsAt` has passed (the tick has not run yet) the session counts as lapsed; the delayed-booking flow itself is not built.
 - Roles that may check and issue: officer, supervisor, admin (design §8 matrix). Finance and viewer cannot.
 
 ## Not done yet
@@ -52,6 +52,6 @@ notification to the driver · evidence photo upload and Storage rules · a perma
 
 ## For PR #19 (rules and data model)
 
-New server-only collections `warnings`, `noticeKeys`, `noticeCounters`; optional `operators.noticePrefix`; notices carry
+New server-only collections `warnings`, `noticeKeys`, `noticeCounters`, `plateOffenceMarks`; optional `operators.noticePrefix`; notices carry
 `ownerUserId` and `kind`. `scans` are now also written by the server. The sessions lookup needs the composite index
 added to `firestore.indexes.json` (operatorId, zoneId, plate, endAt desc).
