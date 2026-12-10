@@ -9,3 +9,6 @@ setGlobalOptions({ region: "australia-southeast1", maxInstances: 10 });
 export const health = onRequest((_req, res) => {
   res.json(healthStatus());
 });
+
+// Payments and sessions: checkout, provider callback, session reminder/expiry jobs (design §11, §12).
+export { createParkingCheckout, paymentCallback, sessionJobs } from "./payments/firebase";
