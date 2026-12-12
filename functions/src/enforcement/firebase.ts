@@ -7,6 +7,8 @@ import type { OffenceRecord } from "../domain/notice-state";
 import type { ErrorCode } from "../payments/result";
 import type { SessionRecord, ZoneInfo } from "../payments/types";
 import { checkCar, type CheckCarInput } from "./check-car";
+import { routedOwner } from "../registration/routing";
+import type { VehicleRecord } from "../registration/types";
 import { missingObjects } from "./storage";
 import { fitsHistory, issueNotice, type IssueInput } from "./issue-notice";
 import type {
@@ -54,8 +56,8 @@ export function enforcementPorts(): EnforcementPorts {
       async getVehicle(plate) {
         const s = await db().doc(`vehicles/${plate}`).get();
         if (!s.exists) return undefined;
-        const owner = (s.data() as { ownerUserId?: unknown }).ownerUserId;
-        return { ownerUserId: typeof owner === "string" ? owner : null };
+        // Notices route to the owner only once a reviewer has verified the vehicle.
+        return { ownerUserId: routedOwner(s.data() as VehicleRecord) };
       },
       async getNoticePrefix(operatorId) {
         const s = await db().doc(`operators/${operatorId}`).get();

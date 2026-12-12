@@ -11,6 +11,13 @@ import { endSessionEarly, type EndEarlyInput } from "./end-early";
 import { createExtensionCheckout, type ExtendInput } from "./extend";
 import { confirmNoticePayment } from "../notices/confirm-notice-payment";
 import { noticePorts } from "../notices/firebase";
+import { routedOwner } from "../registration/routing";
+import {
+  DEFAULT_IDENTITY_SETTINGS,
+  type IdentitySettings,
+  type IdentityStatus,
+  type VehicleRecord,
+} from "../registration/types";
 import { confirmPayment } from "./confirm";
 import type { ErrorCode, Result } from "./result";
 import {
@@ -73,8 +80,31 @@ const catalog = {
     list<EnforcementPolicy>(db().collection("policies").where("operatorId", "==", operatorId)),
   async getVehicleOwner(plate: string): Promise<string | null> {
     const s = await db().doc(`vehicles/${plate}`).get();
-    const owner = s.exists ? (s.data() as { ownerUserId?: unknown }).ownerUserId : undefined;
-    return typeof owner === "string" ? owner : null;
+    return s.exists ? routedOwner(s.data() as VehicleRecord) : null;
+  },
+};
+
+const identity: NonNullable<CheckoutPorts["identity"]> = {
+  async getSettings() {
+    const s = await db().doc("platformSettings/identity").get();
+    const v = s.exists ? (s.data() as Partial<IdentitySettings>) : {};
+    return {
+      ...DEFAULT_IDENTITY_SETTINGS,
+      requireIdentityForSecondSession: v.requireIdentityForSecondSession === true,
+    };
+  },
+  async getIdentityStatus(uid) {
+    const s = await db().doc(`users/${uid}`).get();
+    return s.exists ? (s.data() as { identityStatus?: IdentityStatus }).identityStatus : undefined;
+  },
+  async countPaidSessions(uid) {
+    const q = await db()
+      .collection("payments")
+      .where("ownerUserId", "==", uid)
+      .where("status", "==", "CONFIRMED")
+      .limit(1)
+      .get();
+    return q.size;
   },
 };
 
@@ -90,6 +120,7 @@ export function checkoutPorts(): CheckoutPorts {
     now: () => Date.now(),
     provider: { name: SANDBOX_PROVIDER, createCheckout: createSandboxCheckout },
     catalog,
+    identity,
     sessions: {
       async get(id) {
         const s = await db().doc(`sessions/${id}`).get();
@@ -157,6 +188,7 @@ export function confirmPorts(): ConfirmPorts {
       getPolicyVersions: catalog.getPolicyVersions,
       getVehicleOwner: catalog.getVehicleOwner,
     },
+    identity,
     payments: {
       ...paymentStore,
       async markFailed(orderId, providerRef) {
@@ -178,7 +210,7 @@ export function confirmPorts(): ConfirmPorts {
           return true;
         });
       },
-      async confirmAndStart(orderId, c, session): Promise<ConfirmOutcome> {
+      async confirmAndStart(orderId, c, session, identityGate): Promise<ConfirmOutcome> {
         return db().runTransaction(async (tx) => {
           const payRef = db().doc(`payments/${orderId}`);
           const sesRef = db().doc(`sessions/${session.id}`);
@@ -194,6 +226,27 @@ export function confirmPorts(): ConfirmPorts {
           }
           if (payment.status !== "PENDING" && payment.status !== "FAILED") {
             return { kind: "BAD_STATE", status: payment.status } as const;
+          }
+          if (identityGate) {
+            // Read inside the transaction so two concurrent first callbacks cannot both pass.
+            const others = await tx.get(
+              db()
+                .collection("payments")
+                .where("ownerUserId", "==", identityGate.uid)
+                .where("status", "==", "CONFIRMED"),
+            );
+            const started = others.docs.some((d) => {
+              const o = d.data() as PaymentRecord;
+              return o.orderId !== orderId && o.kind !== "EXTEND";
+            });
+            if (started) {
+              tx.update(payRef, {
+                status: "REVIEW",
+                providerRef: c.providerRef,
+                reviewReason: "IDENTITY_REQUIRED: second session before the identity check",
+              });
+              return { kind: "IDENTITY_REQUIRED" } as const;
+            }
           }
           const confirmed: PaymentRecord = {
             ...payment,

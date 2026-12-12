@@ -149,7 +149,7 @@ export function makeWorld() {
         w.payments.set(id, { ...cur, status: "REVIEW", providerRef, reviewReason: reason });
         return true;
       },
-      async confirmAndStart(id, c, session): Promise<ConfirmOutcome> {
+      async confirmAndStart(id, c, session, gate): Promise<ConfirmOutcome> {
         const p = w.payments.get(id);
         if (!p) return { kind: "NOT_FOUND" };
         if (p.status === "CONFIRMED") {
@@ -157,6 +157,24 @@ export function makeWorld() {
         }
         if (p.status !== "PENDING" && p.status !== "FAILED")
           return { kind: "BAD_STATE", status: p.status };
+        if (
+          gate &&
+          [...w.payments.values()].some(
+            (o) =>
+              o.ownerUserId === gate.uid &&
+              o.status === "CONFIRMED" &&
+              o.orderId !== id &&
+              o.kind !== "EXTEND",
+          )
+        ) {
+          w.payments.set(id, {
+            ...p,
+            status: "REVIEW",
+            providerRef: c.providerRef,
+            reviewReason: "IDENTITY_REQUIRED: second session before the identity check",
+          });
+          return { kind: "IDENTITY_REQUIRED" };
+        }
         const next: PaymentRecord = {
           ...p,
           status: "CONFIRMED",
