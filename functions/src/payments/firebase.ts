@@ -188,6 +188,7 @@ export function confirmPorts(): ConfirmPorts {
       getPolicyVersions: catalog.getPolicyVersions,
       getVehicleOwner: catalog.getVehicleOwner,
     },
+    identity,
     payments: {
       ...paymentStore,
       async markFailed(orderId, providerRef) {
@@ -209,7 +210,7 @@ export function confirmPorts(): ConfirmPorts {
           return true;
         });
       },
-      async confirmAndStart(orderId, c, session): Promise<ConfirmOutcome> {
+      async confirmAndStart(orderId, c, session, identityGate): Promise<ConfirmOutcome> {
         return db().runTransaction(async (tx) => {
           const payRef = db().doc(`payments/${orderId}`);
           const sesRef = db().doc(`sessions/${session.id}`);
@@ -225,6 +226,27 @@ export function confirmPorts(): ConfirmPorts {
           }
           if (payment.status !== "PENDING" && payment.status !== "FAILED") {
             return { kind: "BAD_STATE", status: payment.status } as const;
+          }
+          if (identityGate) {
+            // Read inside the transaction so two concurrent first callbacks cannot both pass.
+            const others = await tx.get(
+              db()
+                .collection("payments")
+                .where("ownerUserId", "==", identityGate.uid)
+                .where("status", "==", "CONFIRMED"),
+            );
+            const started = others.docs.some((d) => {
+              const o = d.data() as PaymentRecord;
+              return o.orderId !== orderId && o.kind !== "EXTEND";
+            });
+            if (started) {
+              tx.update(payRef, {
+                status: "REVIEW",
+                providerRef: c.providerRef,
+                reviewReason: "IDENTITY_REQUIRED: second session before the identity check",
+              });
+              return { kind: "IDENTITY_REQUIRED" } as const;
+            }
           }
           const confirmed: PaymentRecord = {
             ...payment,

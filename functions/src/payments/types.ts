@@ -137,6 +137,8 @@ export type ConfirmOutcome =
   | { kind: "EXTENDED"; payment: PaymentRecord; session: SessionRecord }
   /** The payment arrived but its session can no longer be extended (ended, expired or gone). */
   | { kind: "NOT_EXTENDABLE"; reason: string }
+  /** Identity gate: the driver already has a started session and is not verified; the payment is held as REVIEW. */
+  | { kind: "IDENTITY_REQUIRED" }
   | { kind: "NOT_FOUND" }
   | { kind: "BAD_STATE"; status: PaymentStatus };
 
@@ -176,6 +178,11 @@ export interface CheckoutPorts {
 
 export interface ConfirmPorts {
   now(): number;
+  /** Absent: the identity gate is off. */
+  identity?: {
+    getSettings(): Promise<IdentitySettings>;
+    getIdentityStatus(uid: string): Promise<IdentityStatus | undefined>;
+  };
   catalog: {
     getPolicyVersions(operatorId: string): Promise<EnforcementPolicy[]>;
     getVehicleOwner(plate: string): Promise<string | null>;
@@ -196,6 +203,12 @@ export interface ConfirmPorts {
       orderId: string,
       confirmation: { providerRef: string; feesCents?: number; confirmedAt: number },
       session: SessionRecord,
+      /**
+       * Set when the identity gate applies to this driver. Inside the same transaction, if the driver already
+       * has another confirmed START payment, the payment is held as REVIEW (`IDENTITY_REQUIRED`) and no session
+       * starts. This is what closes the race between two checkouts made before either payment confirms.
+       */
+      identityGate?: { uid: string },
     ): Promise<ConfirmOutcome>;
     /**
      * Atomic and idempotent: confirms an EXTEND payment and writes the session `extend` returns, in one

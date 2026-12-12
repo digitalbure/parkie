@@ -31,9 +31,13 @@ vendor plugs in later behind the same `decideIdentity` step.
   on the notice, a dispute needs a verified owner. Notices already issued keep the owner they were stamped with.
 - **Reassigning resets verification.** The new owner is unverified, so nothing routes until a reviewer approves them.
 - **Identity gate for a second session** (design §4.1 step 8) is built and **off by default**:
-  `platformSettings/identity.requireIdentityForSecondSession`. When on, `createParkingCheckout` refuses
-  (`IDENTITY_REQUIRED`) a driver who already has a confirmed session payment and whose identity is not `VERIFIED`.
-  Extending a running session is not a second session.
+  `platformSettings/identity.requireIdentityForSecondSession`. When on, a driver whose identity is not `VERIFIED` and
+  who already has a started session cannot start another one. It is enforced twice: `createParkingCheckout` refuses
+  early (`IDENTITY_REQUIRED`), and payment confirmation enforces it atomically. Two checkouts made before either
+  payment confirms would both pass the first check, so at confirmation, inside the same transaction that starts the
+  session, the driver's other confirmed start payments are read: if one exists, the payment is held as `REVIEW`
+  (`IDENTITY_REQUIRED: second session before the identity check`) and no session starts. The money is held for a
+  manual refund or release, like the other `REVIEW` cases. Extending a running session is not a second session.
 - Every action writes an `auditLog` entry with `operatorId: "platform"`.
 
 ## Choices the design does not specify (flagged for the owner)
