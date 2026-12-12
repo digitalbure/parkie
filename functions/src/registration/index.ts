@@ -1,4 +1,11 @@
-export { ensureProfile, requestIdentityReview, addVehicle, releaseVehicle } from "./register";
+export {
+  ensureProfile,
+  updateProfile,
+  type UpdateProfileInput,
+  requestIdentityReview,
+  addVehicle,
+  releaseVehicle,
+} from "./register";
 export {
   decideIdentity,
   decideVehicle,

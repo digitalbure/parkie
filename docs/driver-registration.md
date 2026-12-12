@@ -8,6 +8,7 @@ an account; one verified owner per plate"). Code: `functions/src/registration/`.
 | Callable                | Who                  | What                                                                                                                                |
 | ----------------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `registerDriverProfile` | any signed-in driver | Creates `users/{uid}` (phone from the verified token). Safe to repeat.                                                              |
+| `updateDriverProfile`   | the driver           | Sets name and language (same limits as the client-write rule, so the flow does not depend on it).                                   |
 | `requestIdentityCheck`  | the driver           | Moves `identityStatus` to `PENDING`. Needs a name on the profile (clients may set `name` and `language`; rules already allow that). |
 | `addDriverVehicle`      | the driver           | Registers a plate. Starts `verified: false`.                                                                                        |
 | `releaseDriverVehicle`  | the owner            | Removes the registration (car sold) and closes open claims on the plate.                                                            |

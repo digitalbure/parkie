@@ -2,7 +2,14 @@ import { getApps, initializeApp } from "firebase-admin/app";
 import { getFirestore, type Firestore, type Transaction } from "firebase-admin/firestore";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import type { ErrorCode } from "../payments/result";
-import { addVehicle, ensureProfile, releaseVehicle, requestIdentityReview } from "./register";
+import {
+  addVehicle,
+  ensureProfile,
+  releaseVehicle,
+  requestIdentityReview,
+  updateProfile,
+  type UpdateProfileInput,
+} from "./register";
 import {
   decideIdentity,
   decideVehicle,
@@ -124,6 +131,15 @@ export const registerDriverProfile = onCall(async (req) => {
     await ensureProfile(registrationPorts(), { uid: a.uid, ...(phone ? { phone } : {}) }),
   );
   return { user: r.user, created: r.created };
+});
+
+export const updateDriverProfile = onCall(async (req) => {
+  const a = signedIn(req);
+  return {
+    user: unwrap(
+      await updateProfile(registrationPorts(), { uid: a.uid }, body<UpdateProfileInput>(req)),
+    ).user,
+  };
 });
 
 export const requestIdentityCheck = onCall(async (req) => {

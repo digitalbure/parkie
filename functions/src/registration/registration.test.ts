@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { addVehicle, ensureProfile, releaseVehicle, requestIdentityReview } from "./register";
+import {
+  addVehicle,
+  ensureProfile,
+  releaseVehicle,
+  requestIdentityReview,
+  updateProfile,
+} from "./register";
 import { decideIdentity, decideVehicle, dismissClaim, reassignVehicle } from "./review";
 import { identityGate, routedOwner } from "./routing";
 import { REVIEWER, T0, makeWorld, user, vehicle } from "./test-support";
@@ -34,6 +40,58 @@ describe("ensureProfile", () => {
   });
   it("needs a signed-in caller", async () => {
     fails(await ensureProfile(t.ports, { uid: "" }), "UNAUTHENTICATED", "SIGN_IN_REQUIRED");
+  });
+});
+
+describe("updateProfile", () => {
+  it("sets name and language so a new driver can reach the identity check", async () => {
+    await ensureProfile(t.ports, { uid: "d1" });
+    fails(
+      await requestIdentityReview(t.ports, { uid: "d1" }),
+      "FAILED_PRECONDITION",
+      "NAME_REQUIRED",
+    );
+    const r = await updateProfile(t.ports, { uid: "d1" }, { name: " Asha Devi ", language: "en" });
+    expect(r).toMatchObject({ ok: true, user: { name: "Asha Devi", language: "en" } });
+    expect(await requestIdentityReview(t.ports, { uid: "d1" })).toMatchObject({ ok: true });
+    expect(t.w.users.get("d1")!.identityStatus).toBe("PENDING");
+  });
+  it("changes only what is given, and keeps the identity fields", async () => {
+    t.w.users.set(
+      "d1",
+      user("d1", { identityStatus: "VERIFIED", identityRef: "r1", language: "en" }),
+    );
+    await updateProfile(t.ports, { uid: "d1" }, { name: "New Name" });
+    expect(t.w.users.get("d1")).toMatchObject({
+      name: "New Name",
+      language: "en",
+      identityStatus: "VERIFIED",
+      identityRef: "r1",
+    });
+  });
+  it("applies the same limits as the rules and needs a profile", async () => {
+    t.w.users.set("d1", user("d1"));
+    fails(
+      await updateProfile(t.ports, { uid: "d1" }, { name: "x".repeat(101) }),
+      "INVALID_ARGUMENT",
+      "INVALID_DETAILS",
+    );
+    fails(
+      await updateProfile(t.ports, { uid: "d1" }, { language: "x".repeat(21) }),
+      "INVALID_ARGUMENT",
+      "INVALID_DETAILS",
+    );
+    fails(await updateProfile(t.ports, { uid: "d1" }, {}), "INVALID_ARGUMENT", "NOTHING_TO_UPDATE");
+    fails(
+      await updateProfile(t.ports, { uid: "zz" }, { name: "A" }),
+      "FAILED_PRECONDITION",
+      "PROFILE_REQUIRED",
+    );
+    fails(
+      await updateProfile(t.ports, { uid: "" }, { name: "A" }),
+      "UNAUTHENTICATED",
+      "SIGN_IN_REQUIRED",
+    );
   });
 });
 

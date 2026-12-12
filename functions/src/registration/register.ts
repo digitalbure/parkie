@@ -40,6 +40,43 @@ export async function ensureProfile(
   });
 }
 
+export interface UpdateProfileInput {
+  name?: string;
+  language?: string;
+}
+
+/**
+ * The driver sets their name and language. Same limits as the client-write rule in firestore.rules (name up to
+ * 100 characters, language up to 20), so the flow does not depend on a client being allowed to write.
+ */
+export async function updateProfile(
+  p: RegistrationPorts,
+  caller: { uid: string },
+  input: UpdateProfileInput,
+): Promise<Result<{ user: UserRecord }>> {
+  if (!caller.uid) return fail("UNAUTHENTICATED", "SIGN_IN_REQUIRED", "sign in first");
+  const name = text(input?.name, 100);
+  const language = text(input?.language, 20);
+  if (name === "BAD" || language === "BAD") {
+    return fail("INVALID_ARGUMENT", "INVALID_DETAILS", "name or language is missing or too long");
+  }
+  if (name === undefined && language === undefined) {
+    return fail("INVALID_ARGUMENT", "NOTHING_TO_UPDATE", "give a name or a language");
+  }
+  return p.transact(async (tx) => {
+    const user = await tx.getUser(caller.uid);
+    if (!user) return fail("FAILED_PRECONDITION", "PROFILE_REQUIRED", "create your profile first");
+    const next: UserRecord = {
+      ...user,
+      ...(name ? { name } : {}),
+      ...(language ? { language } : {}),
+      updatedAt: p.now(),
+    };
+    tx.setUser(next);
+    return { ok: true as const, user: next };
+  });
+}
+
 /** The driver asks for a manual identity review. Needs a name on the profile. */
 export async function requestIdentityReview(
   p: RegistrationPorts,

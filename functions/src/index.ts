@@ -28,6 +28,7 @@ export { payParkingNotice, disputeParkingNotice, decideNoticeDispute } from "./n
 // Driver and vehicle registration, and the platform reviewer's decisions (design §4.1, §13.1).
 export {
   registerDriverProfile,
+  updateDriverProfile,
   requestIdentityCheck,
   addDriverVehicle,
   releaseDriverVehicle,
