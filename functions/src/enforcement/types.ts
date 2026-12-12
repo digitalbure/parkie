@@ -93,6 +93,9 @@ export interface NoticeRecord extends NoticeState, EvidenceFields {
   kind: "NOTICE";
   /** Per-operator sequence, `PREFIX-YYYY-000123`. */
   noticeNo: string;
+  /** Set when the penalty is paid: the confirmed notice payment and the server time. */
+  paymentId?: string;
+  paidAt?: number;
 }
 
 /** `warnings/{id}`: a first-offence warning (§7.3). Not a notice: no number, no amount, nothing to pay. */

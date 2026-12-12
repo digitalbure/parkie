@@ -111,7 +111,9 @@ export async function confirmPayment(
     cb.orderId,
     { providerRef: cb.providerRef, feesCents: cb.feesCents, confirmedAt: now },
     session,
+    (await identityGateApplies(p, payment.ownerUserId)) ? { uid: payment.ownerUserId } : undefined,
   );
+  if (outcome.kind === "IDENTITY_REQUIRED") return { ok: true, outcome: "REVIEW" };
   if (outcome.kind === "NOT_FOUND") return fail("NOT_FOUND", "ORDER_NOT_FOUND", "no such order");
   if (outcome.kind === "BAD_STATE") {
     return fail("FAILED_PRECONDITION", "BAD_PAYMENT_STATE", `payment is ${outcome.status}`);
@@ -128,6 +130,14 @@ export async function confirmPayment(
   const applied = policies.find((x) => x.version === outcome.session.policyVersion) ?? policy;
   await p.scheduler.schedule(sessionJobs(outcome.session, applied, now));
   return { ok: true, outcome: outcome.kind, sessionId: outcome.session.id };
+}
+
+/** The gate is on and this driver is not verified: a second started session must be held for review. */
+async function identityGateApplies(p: ConfirmPorts, uid: string): Promise<boolean> {
+  if (!p.identity) return false;
+  const settings = await p.identity.getSettings();
+  if (!settings.requireIdentityForSecondSession) return false;
+  return (await p.identity.getIdentityStatus(uid)) !== "VERIFIED";
 }
 
 async function newSession(
@@ -212,6 +222,9 @@ async function confirmExtension(
       }
     }
     return { ok: true, outcome: "REVIEW" };
+  }
+  if (outcome.kind === "IDENTITY_REQUIRED") {
+    return fail("FAILED_PRECONDITION", "BAD_PAYMENT_STATE", "unexpected outcome for an extension");
   }
   const applied = policies.find((x) => x.version === outcome.session.policyVersion) ?? fallback;
   await p.scheduler.schedule(sessionJobs(outcome.session, applied, now));

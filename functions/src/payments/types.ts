@@ -1,3 +1,4 @@
+import type { IdentitySettings, IdentityStatus } from "../registration/types";
 import type { Entitlements } from "../domain/entitlements";
 import type { EnforcementPolicy } from "../domain/policy";
 import type { RateTable, VehicleClass } from "../domain/pricing";
@@ -136,6 +137,8 @@ export type ConfirmOutcome =
   | { kind: "EXTENDED"; payment: PaymentRecord; session: SessionRecord }
   /** The payment arrived but its session can no longer be extended (ended, expired or gone). */
   | { kind: "NOT_EXTENDABLE"; reason: string }
+  /** Identity gate: the driver already has a started session and is not verified; the payment is held as REVIEW. */
+  | { kind: "IDENTITY_REQUIRED" }
   | { kind: "NOT_FOUND" }
   | { kind: "BAD_STATE"; status: PaymentStatus };
 
@@ -151,6 +154,13 @@ export interface CheckoutPorts {
     /** Every version of the rate table; the caller picks the one in force. */
     getRateTableVersions(operatorId: string, rateTableId: string): Promise<RateTable[]>;
     getVehicleOwner(plate: string): Promise<string | null>;
+  };
+  /** Identity gate for a driver's second session (design §4.1 step 8). Absent: the gate is off. */
+  identity?: {
+    getSettings(): Promise<IdentitySettings>;
+    getIdentityStatus(uid: string): Promise<IdentityStatus | undefined>;
+    /** Confirmed session payments this driver already has. */
+    countPaidSessions(uid: string): Promise<number>;
   };
   sessions: {
     get(id: string): Promise<SessionRecord | undefined>;
@@ -168,6 +178,11 @@ export interface CheckoutPorts {
 
 export interface ConfirmPorts {
   now(): number;
+  /** Absent: the identity gate is off. */
+  identity?: {
+    getSettings(): Promise<IdentitySettings>;
+    getIdentityStatus(uid: string): Promise<IdentityStatus | undefined>;
+  };
   catalog: {
     getPolicyVersions(operatorId: string): Promise<EnforcementPolicy[]>;
     getVehicleOwner(plate: string): Promise<string | null>;
@@ -188,6 +203,12 @@ export interface ConfirmPorts {
       orderId: string,
       confirmation: { providerRef: string; feesCents?: number; confirmedAt: number },
       session: SessionRecord,
+      /**
+       * Set when the identity gate applies to this driver. Inside the same transaction, if the driver already
+       * has another confirmed START payment, the payment is held as REVIEW (`IDENTITY_REQUIRED`) and no session
+       * starts. This is what closes the race between two checkouts made before either payment confirms.
+       */
+      identityGate?: { uid: string },
     ): Promise<ConfirmOutcome>;
     /**
      * Atomic and idempotent: confirms an EXTEND payment and writes the session `extend` returns, in one

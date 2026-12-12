@@ -4,6 +4,7 @@ import { confirmPayment, sessionJobs } from "./confirm";
 import { HOUR, T0, entitlements, makeWorld, policy, rateTable } from "./test-support";
 import type { SessionRecord } from "./types";
 import { MINUTE_MS } from "../domain/time";
+import type { IdentityStatus } from "../registration/types";
 const driver = { uid: "driver1" };
 const order = (over: Record<string, unknown> = {}) => ({
   orderId: "order-0001",
@@ -356,5 +357,94 @@ describe("sessionJobs", () => {
       "EXPIRE_TICK",
     ]);
     expect(sessionJobs(session, p, T0 + 21 * MINUTE_MS)).toEqual([]);
+  });
+});
+
+describe("createCheckout identity gate (design §4.1 step 8)", () => {
+  const gated = (on: boolean, status: IdentityStatus | undefined, paid: number) => {
+    const world = makeWorld();
+    world.checkout.identity = {
+      getSettings: async () => ({ requireIdentityForSecondSession: on }),
+      getIdentityStatus: async () => status,
+      countPaidSessions: async () => paid,
+    };
+    return world;
+  };
+  it("is off by default: a driver with no identity can start another session", async () => {
+    const w = gated(false, undefined, 4);
+    expect((await createCheckout(w.checkout, driver, order())).ok).toBe(true);
+  });
+  it("when on, the first session is free of the check", async () => {
+    const w = gated(true, undefined, 0);
+    expect((await createCheckout(w.checkout, driver, order())).ok).toBe(true);
+  });
+  it("when on, a second session needs a verified identity and creates nothing otherwise", async () => {
+    const w = gated(true, "PENDING", 1);
+    const r = await createCheckout(w.checkout, driver, order());
+    expect(r).toMatchObject({
+      ok: false,
+      error: { code: "FAILED_PRECONDITION", reason: "IDENTITY_REQUIRED" },
+    });
+    expect(w.w.payments.size).toBe(0);
+    expect(w.w.providerCalls).toBe(0);
+  });
+  it("when on, a verified driver goes through", async () => {
+    const w = gated(true, "VERIFIED", 7);
+    expect((await createCheckout(w.checkout, driver, order())).ok).toBe(true);
+  });
+});
+
+describe("confirmPayment identity gate (design §4.1 step 8)", () => {
+  const confirmGate = (on: boolean, status: IdentityStatus | undefined) => {
+    const world = makeWorld();
+    world.confirm.identity = {
+      getSettings: async () => ({ requireIdentityForSecondSession: on }),
+      getIdentityStatus: async () => status,
+    };
+    return world;
+  };
+  /** Two checkouts made before either payment is confirmed: the race the checkout check cannot see. */
+  const twoOrders = async (world: ReturnType<typeof makeWorld>) => {
+    await createCheckout(world.checkout, driver, order({ orderId: "order-0001", plate: "AA1111" }));
+    await createCheckout(world.checkout, driver, order({ orderId: "order-0002", plate: "BB2222" }));
+  };
+  const callback = (orderId: string) => ({
+    orderId,
+    providerRef: `prov-${orderId}`,
+    outcome: "SUCCESS" as const,
+    amountCents: 300,
+    feesCents: 9,
+  });
+
+  it("holds the second concurrent session of an unverified driver for review, with no session", async () => {
+    const world = confirmGate(true, "UNVERIFIED");
+    await twoOrders(world);
+    const a = await confirmPayment(world.confirm, callback("order-0001"));
+    const b = await confirmPayment(world.confirm, callback("order-0002"));
+    expect(a).toMatchObject({ ok: true, outcome: "STARTED" });
+    expect(b).toMatchObject({ ok: true, outcome: "REVIEW" });
+    expect(world.w.sessions.has("order-0002")).toBe(false);
+    expect(world.w.payments.get("order-0002")).toMatchObject({ status: "REVIEW" });
+    expect(world.w.payments.get("order-0002")!.reviewReason).toContain("IDENTITY_REQUIRED");
+  });
+  it("a replay of the held callback stays held", async () => {
+    const world = confirmGate(true, undefined);
+    await twoOrders(world);
+    await confirmPayment(world.confirm, callback("order-0001"));
+    await confirmPayment(world.confirm, callback("order-0002"));
+    const again = await confirmPayment(world.confirm, callback("order-0002"));
+    expect(again).toMatchObject({ ok: true, outcome: "REVIEW" });
+    expect(world.w.sessions.size).toBe(1);
+  });
+  it("starts both sessions for a verified driver, and when the gate is off", async () => {
+    for (const world of [confirmGate(true, "VERIFIED"), confirmGate(false, undefined)]) {
+      await twoOrders(world);
+      const a = await confirmPayment(world.confirm, callback("order-0001"));
+      const b = await confirmPayment(world.confirm, callback("order-0002"));
+      expect([a, b]).toEqual([
+        expect.objectContaining({ outcome: "STARTED" }),
+        expect.objectContaining({ outcome: "STARTED" }),
+      ]);
+    }
   });
 });

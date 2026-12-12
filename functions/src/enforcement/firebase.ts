@@ -1,6 +1,5 @@
 import { getApps, initializeApp } from "firebase-admin/app";
 import { getFirestore, type Firestore } from "firebase-admin/firestore";
-import { getStorage } from "firebase-admin/storage";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import type { Entitlements } from "../domain/entitlements";
 import type { EnforcementPolicy } from "../domain/policy";
@@ -8,6 +7,9 @@ import type { OffenceRecord } from "../domain/notice-state";
 import type { ErrorCode } from "../payments/result";
 import type { SessionRecord, ZoneInfo } from "../payments/types";
 import { checkCar, type CheckCarInput } from "./check-car";
+import { routedOwner } from "../registration/routing";
+import type { VehicleRecord } from "../registration/types";
+import { missingObjects } from "./storage";
 import { fitsHistory, issueNotice, type IssueInput } from "./issue-notice";
 import type {
   Caller,
@@ -54,8 +56,8 @@ export function enforcementPorts(): EnforcementPorts {
       async getVehicle(plate) {
         const s = await db().doc(`vehicles/${plate}`).get();
         if (!s.exists) return undefined;
-        const owner = (s.data() as { ownerUserId?: unknown }).ownerUserId;
-        return { ownerUserId: typeof owner === "string" ? owner : null };
+        // Notices route to the owner only once a reviewer has verified the vehicle.
+        return { ownerUserId: routedOwner(s.data() as VehicleRecord) };
       },
       async getNoticePrefix(operatorId) {
         const s = await db().doc(`operators/${operatorId}`).get();
@@ -181,13 +183,7 @@ export function enforcementPorts(): EnforcementPorts {
         });
       },
     },
-    evidence: {
-      async missing(paths) {
-        const bucket = getStorage(app()).bucket();
-        const found = await Promise.all(paths.map(async (p) => (await bucket.file(p).exists())[0]));
-        return paths.filter((_, i) => !found[i]);
-      },
-    },
+    evidence: { missing: missingObjects },
     scans: {
       async record(scan) {
         try {
