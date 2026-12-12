@@ -113,7 +113,12 @@ export async function seedOperator(
     await put(`notices/${op}-n1`, { ...o, ownerUserId: "driver1", plate: "LT1234" });
     await put(`notices/${op}-unowned`, { ...o, ownerUserId: null, plate: "ZZ9999" });
     await put(`disputes/${op}-d1`, { ...o, ownerUserId: "driver1", noticeId: `${op}-n1` });
-    await put(`warnings/${op}-w1`, { ...o, ownerUserId: "driver1", plate: "LT1234", kind: "WARNING" });
+    await put(`warnings/${op}-w1`, {
+      ...o,
+      ownerUserId: "driver1",
+      plate: "LT1234",
+      kind: "WARNING",
+    });
     // driver2 paid the penalty of driver1's notice: the payer reads it, the registered owner does not.
     await put(`noticePayments/${op}-np1`, {
       ...o,
