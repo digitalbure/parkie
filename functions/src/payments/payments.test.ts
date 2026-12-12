@@ -4,6 +4,7 @@ import { confirmPayment, sessionJobs } from "./confirm";
 import { HOUR, T0, entitlements, makeWorld, policy, rateTable } from "./test-support";
 import type { SessionRecord } from "./types";
 import { MINUTE_MS } from "../domain/time";
+import type { IdentityStatus } from "../registration/types";
 const driver = { uid: "driver1" };
 const order = (over: Record<string, unknown> = {}) => ({
   orderId: "order-0001",
@@ -356,5 +357,39 @@ describe("sessionJobs", () => {
       "EXPIRE_TICK",
     ]);
     expect(sessionJobs(session, p, T0 + 21 * MINUTE_MS)).toEqual([]);
+  });
+});
+
+describe("createCheckout identity gate (design §4.1 step 8)", () => {
+  const gated = (on: boolean, status: IdentityStatus | undefined, paid: number) => {
+    const world = makeWorld();
+    world.checkout.identity = {
+      getSettings: async () => ({ requireIdentityForSecondSession: on }),
+      getIdentityStatus: async () => status,
+      countPaidSessions: async () => paid,
+    };
+    return world;
+  };
+  it("is off by default: a driver with no identity can start another session", async () => {
+    const w = gated(false, undefined, 4);
+    expect((await createCheckout(w.checkout, driver, order())).ok).toBe(true);
+  });
+  it("when on, the first session is free of the check", async () => {
+    const w = gated(true, undefined, 0);
+    expect((await createCheckout(w.checkout, driver, order())).ok).toBe(true);
+  });
+  it("when on, a second session needs a verified identity and creates nothing otherwise", async () => {
+    const w = gated(true, "PENDING", 1);
+    const r = await createCheckout(w.checkout, driver, order());
+    expect(r).toMatchObject({
+      ok: false,
+      error: { code: "FAILED_PRECONDITION", reason: "IDENTITY_REQUIRED" },
+    });
+    expect(w.w.payments.size).toBe(0);
+    expect(w.w.providerCalls).toBe(0);
+  });
+  it("when on, a verified driver goes through", async () => {
+    const w = gated(true, "VERIFIED", 7);
+    expect((await createCheckout(w.checkout, driver, order())).ok).toBe(true);
   });
 });

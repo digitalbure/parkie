@@ -2,6 +2,7 @@ import { hasModule } from "../domain/entitlements";
 import { toPlate } from "../domain/plate";
 import { VEHICLE_CLASSES, priceSession, type VehicleClass } from "../domain/pricing";
 import { resolveVersion } from "../domain/versioning";
+import { identityGate } from "../registration/routing";
 import { fail, type Result } from "./result";
 import type { CheckoutPorts, PaymentRecord, ProviderCheckout } from "./types";
 
@@ -95,6 +96,24 @@ export async function createCheckout(
       "OPERATOR_NOT_AVAILABLE",
       "this car park is not accepting payments",
     );
+  }
+
+  if (p.identity) {
+    const settings = await p.identity.getSettings();
+    if (settings.requireIdentityForSecondSession) {
+      const [status, paid] = await Promise.all([
+        p.identity.getIdentityStatus(caller.uid),
+        p.identity.countPaidSessions(caller.uid),
+      ]);
+      const gate = identityGate(settings, status ? { identityStatus: status } : undefined, paid);
+      if (!gate.allowed) {
+        return fail(
+          "FAILED_PRECONDITION",
+          gate.reason,
+          "verify your identity before starting another session",
+        );
+      }
+    }
   }
 
   const now = p.now();

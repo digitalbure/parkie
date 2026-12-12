@@ -24,3 +24,15 @@ export { checkCarStatus, issueParkingNotice } from "./enforcement/firebase";
 
 // Notices after issue: pay the penalty, dispute, supervisor decision (design §10.2, §18.2).
 export { payParkingNotice, disputeParkingNotice, decideNoticeDispute } from "./notices/firebase";
+
+// Driver and vehicle registration, and the platform reviewer's decisions (design §4.1, §13.1).
+export {
+  registerDriverProfile,
+  requestIdentityCheck,
+  addDriverVehicle,
+  releaseDriverVehicle,
+  reviewDriverIdentity,
+  reviewDriverVehicle,
+  reassignDriverVehicle,
+  dismissPlateClaim,
+} from "./registration/firebase";

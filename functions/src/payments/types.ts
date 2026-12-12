@@ -1,3 +1,4 @@
+import type { IdentitySettings, IdentityStatus } from "../registration/types";
 import type { Entitlements } from "../domain/entitlements";
 import type { EnforcementPolicy } from "../domain/policy";
 import type { RateTable, VehicleClass } from "../domain/pricing";
@@ -151,6 +152,13 @@ export interface CheckoutPorts {
     /** Every version of the rate table; the caller picks the one in force. */
     getRateTableVersions(operatorId: string, rateTableId: string): Promise<RateTable[]>;
     getVehicleOwner(plate: string): Promise<string | null>;
+  };
+  /** Identity gate for a driver's second session (design §4.1 step 8). Absent: the gate is off. */
+  identity?: {
+    getSettings(): Promise<IdentitySettings>;
+    getIdentityStatus(uid: string): Promise<IdentityStatus | undefined>;
+    /** Confirmed session payments this driver already has. */
+    countPaidSessions(uid: string): Promise<number>;
   };
   sessions: {
     get(id: string): Promise<SessionRecord | undefined>;
