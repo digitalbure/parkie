@@ -20,7 +20,7 @@ Week 1 = project start. Source: design doc §25. Live tracker: the "Project Time
 - [x] Repo scaffold, CLAUDE.md, CONTRIBUTING, ADRs, CI, deny-all rules
 - [ ] Create Firebase projects and replace IDs in `.firebaserc`
 - [x] Domain core: plate, money, pricing, policy, session/notice state machines, entitlements, gate decision
-- [ ] Firestore data model doc + rules with emulator tests
+- [x] Firestore data model doc + rules with emulator tests
 - [ ] Terraform for the three projects (buckets, KMS keys, IAM, budgets)
 - [ ] `flutter create` Driver and Officer apps with shared `packages/ui`
 - [ ] Next.js admin scaffold with role-based areas

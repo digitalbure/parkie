@@ -15,9 +15,10 @@
     "format:check": "prettier --check .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
     "serve": "npm run build && firebase emulators:start --only functions",
-    "deploy": "firebase deploy --only functions"
+    "deploy": "firebase deploy --only functions",
+    "test:rules": "firebase --config ../firebase.json emulators:exec --only firestore --project parkie-rules-test \"vitest run --config vitest.rules.config.ts\""
   },
   "dependencies": {
     "firebase-admin": "^13.0.0",
@@ -25,8 +26,11 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.15.0",
+    "@firebase/rules-unit-testing": "^5.0.2",
     "@types/node": "^22.10.0",
     "eslint": "^9.15.0",
+    "firebase": "^12.19.0",
+    "firebase-tools": "^15.39.0",
     "prettier": "^3.4.0",
     "typescript": "^5.7.0",
     "typescript-eslint": "^8.16.0",
