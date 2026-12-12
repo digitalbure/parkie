@@ -21,3 +21,6 @@ export {
 
 // Enforcement: check a car, Book Now and first-offence warning (design §7, §10).
 export { checkCarStatus, issueParkingNotice } from "./enforcement/firebase";
+
+// Notices after issue: pay the penalty, dispute, supervisor decision (design §10.2, §18.2).
+export { payParkingNotice, disputeParkingNotice, decideNoticeDispute } from "./notices/firebase";

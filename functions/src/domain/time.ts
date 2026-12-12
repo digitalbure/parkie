@@ -61,3 +61,21 @@ export function fijiLocal(ms: number): FijiLocalTime {
     weekday,
   };
 }
+
+/**
+ * The end (last millisecond) of the Fiji calendar day that is `days` Monday-to-Friday days after `ms`.
+ * Counting starts the day after `ms`; Saturdays and Sundays do not count. No public holidays yet.
+ */
+export function endOfWorkingDay(ms: number, days: number): number {
+  if (!Number.isSafeInteger(days) || days < 0) {
+    throw new RangeError("days must be a non-negative whole number");
+  }
+  let t = ms;
+  for (let counted = 0; counted < days;) {
+    t += DAY_MS;
+    const wd = fijiLocal(t).weekday;
+    if (wd >= 1 && wd <= 5) counted += 1;
+  }
+  const startOfMinute = t - (t % MINUTE_MS);
+  return startOfMinute + (MINUTES_PER_DAY - fijiLocal(t).minuteOfDay) * MINUTE_MS - 1;
+}

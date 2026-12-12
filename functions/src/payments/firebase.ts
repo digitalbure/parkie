@@ -9,8 +9,10 @@ import type { RateTable } from "../domain/pricing";
 import { createCheckout, type CheckoutInput } from "./checkout";
 import { endSessionEarly, type EndEarlyInput } from "./end-early";
 import { createExtensionCheckout, type ExtendInput } from "./extend";
+import { confirmNoticePayment } from "../notices/confirm-notice-payment";
+import { noticePorts } from "../notices/firebase";
 import { confirmPayment } from "./confirm";
-import type { ErrorCode } from "./result";
+import type { ErrorCode, Result } from "./result";
 import {
   SANDBOX_PROVIDER,
   SIGNATURE_HEADER,
@@ -108,13 +110,15 @@ export function checkoutPorts(): CheckoutPorts {
     payments: {
       ...paymentStore,
       async createPending(payment) {
-        try {
-          await db().doc(`payments/${payment.orderId}`).create(strip(payment));
+        // An orderId is one payment: refuse it if a notice payment already uses it.
+        return db().runTransaction(async (tx) => {
+          const mine = db().doc(`payments/${payment.orderId}`);
+          const notice = db().doc(`noticePayments/${payment.orderId}`);
+          const [a, b] = await Promise.all([tx.get(mine), tx.get(notice)]);
+          if (a.exists || b.exists) return false;
+          tx.create(mine, strip(payment));
           return true;
-        } catch (e) {
-          if ((e as { code?: number }).code === 6) return false; // ALREADY_EXISTS
-          throw e;
-        }
+        });
       },
       async setCheckout(orderId, checkout) {
         await db()
@@ -395,7 +399,12 @@ export const paymentCallback = onRequest(async (req, res) => {
     res.status(parsed.reason === "NO_SECRET" ? 503 : 400).json({ error: parsed.reason });
     return;
   }
-  const r = await confirmPayment(confirmPorts(), parsed.callback);
+  const session = await confirmPayment(confirmPorts(), parsed.callback);
+  // Not a session payment: it may be a notice payment (a separate collection, the same callback).
+  const r: Result<{ outcome: string }> =
+    !session.ok && session.error.code === "NOT_FOUND"
+      ? await confirmNoticePayment(noticePorts(), parsed.callback)
+      : session;
   if (r.ok) {
     res.json({ outcome: r.outcome });
   } else if (r.error.code === "NOT_FOUND") {

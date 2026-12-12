@@ -14,7 +14,7 @@ export function signBody(rawBody: string, secret: string): string {
   return createHmac("sha256", secret).update(rawBody).digest("hex");
 }
 
-export async function createSandboxCheckout(order: PaymentRecord): Promise<ProviderCheckout> {
+export async function createSandboxCheckout(order: { orderId: string }): Promise<ProviderCheckout> {
   return { providerRef: `sandbox-${order.orderId}` };
 }
 

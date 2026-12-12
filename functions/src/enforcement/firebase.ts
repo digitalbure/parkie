@@ -1,6 +1,5 @@
 import { getApps, initializeApp } from "firebase-admin/app";
 import { getFirestore, type Firestore } from "firebase-admin/firestore";
-import { getStorage } from "firebase-admin/storage";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import type { Entitlements } from "../domain/entitlements";
 import type { EnforcementPolicy } from "../domain/policy";
@@ -8,6 +7,7 @@ import type { OffenceRecord } from "../domain/notice-state";
 import type { ErrorCode } from "../payments/result";
 import type { SessionRecord, ZoneInfo } from "../payments/types";
 import { checkCar, type CheckCarInput } from "./check-car";
+import { missingObjects } from "./storage";
 import { fitsHistory, issueNotice, type IssueInput } from "./issue-notice";
 import type {
   Caller,
@@ -181,13 +181,7 @@ export function enforcementPorts(): EnforcementPorts {
         });
       },
     },
-    evidence: {
-      async missing(paths) {
-        const bucket = getStorage(app()).bucket();
-        const found = await Promise.all(paths.map(async (p) => (await bucket.file(p).exists())[0]));
-        return paths.filter((_, i) => !found[i]);
-      },
-    },
+    evidence: { missing: missingObjects },
     scans: {
       async record(scan) {
         try {

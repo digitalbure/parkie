@@ -44,8 +44,8 @@ racing cannot both win), the per-operator number (`noticeCounters`) and the `aud
 
 ## Not done yet
 
-Delayed Booking and the revisit list · `PERMIT/EXEMPT` and `FLAGGED` statuses · penalty payment, "pay parking + admin
-fee after booking", escalation and referral ticks, disputes and waivers (the notice state machine has them) ·
+Delayed Booking and the revisit list · `PERMIT/EXEMPT` and `FLAGGED` statuses · "pay parking + admin
+fee after booking", escalation and referral ticks, waivers (penalty payment and disputes: `docs/notices-and-disputes.md`) ·
 voiding an open notice when a payment confirms (`PAYMENT_FOUND_BEFORE_NOTICE`; today only the check at issue time) ·
 notification to the driver · evidence photo upload and Storage rules · a permanent emulator test for the adapters
 (checked once, including concurrent issue and the duplicate race).
