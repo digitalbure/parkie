@@ -149,6 +149,31 @@ service cloud.firestore {
       allow read: if isOwner(resource.data) || isManager(resource.data.operatorId);
     }
 
+    // A first-offence warning (design §7.3): the driver sees it like a notice, but it carries no money, so
+    // finance has no use for it.
+    match /warnings/{id} {
+      allow read: if isOwner(resource.data)
+        || hasRole(resource.data.operatorId, ['admin', 'supervisor', 'officer']);
+    }
+
+    // Payments of a notice's penalty. Like `payments`, but ownerUserId is the driver who PAID (any signed-in
+    // driver may pay any notice), not the plate's registered owner.
+    match /noticePayments/{id} {
+      allow read: if isOwner(resource.data)
+        || hasRole(resource.data.operatorId, ['admin', 'supervisor', 'finance']);
+    }
+
+    // Money going back to the original payment method. The driver who asked for it (requestedBy) can follow it.
+    match /refunds/{id} {
+      allow read: if (signedIn() && resource.data.get('requestedBy', null) == request.auth.uid)
+        || hasRole(resource.data.operatorId, ['admin', 'finance']);
+    }
+
+    // Server bookkeeping that nobody reads from a client: the overstay key that stops duplicate notices, the
+    // per-operator notice number counter, and the per-plate marker that serialises first-offence checks.
+    // (No match block on purpose: the catch-all below denies them. Listed here so the omission is deliberate.)
+    //   noticeKeys, noticeCounters, plateOffenceMarks
+
     match /settlements/{id} {
       allow read: if hasRole(resource.data.operatorId, ['admin', 'finance']);
     }

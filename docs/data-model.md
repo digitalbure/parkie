@@ -43,15 +43,19 @@ revoke tokens in the function that changes a role).
 | `sessions` | orderId of the starting payment | owner (`ownerUserId`), payer (`payerUid`), admin, supervisor, officer, finance | none |
 | `payments` | orderId | owner, admin, supervisor, finance | none |
 | `delayedBookings` | auto | admin, supervisor, officer, and module `advancedEnforcement` | none |
-| `notices` | auto | owner, admin, supervisor, officer, finance | none |
-| `disputes` | auto | owner, admin, supervisor | none |
+| `notices` | `<operatorId>-<draftId>` | owner, admin, supervisor, officer, finance | none |
+| `disputes` | noticeId (one per notice) | owner, admin, supervisor | none |
+| `warnings` | `<operatorId>-<draftId>` | owner, admin, supervisor, officer | none |
+| `noticePayments` | orderId | payer (`ownerUserId`), admin, supervisor, finance | none |
+| `refunds` | `<sessionId>-early-<paymentId>` | requester (`requestedBy`), admin, finance | none |
+| `noticeKeys`, `noticeCounters`, `plateOffenceMarks` | derived | nobody (server bookkeeping) | none |
 | `settlements` | auto | admin, finance | none |
 | `dashboardStats` | auto | admin, supervisor, finance, viewer | none |
 | `auditLog` | auto | admin | none (append-only, server) |
 | `tags` | tag id | admin, supervisor, officer, and module `rfid` | none |
 | `vehicles` | normalised plate | owner only | none |
 | `users` | uid | self | update own `name` and `language` only |
-| `scans` | auto | own officer, admin, supervisor | **create only**, officer, see below |
+| `scans` | auto, or `<operatorId>-<scanId>` when the server logs a check | own officer, admin, supervisor | **create only**, officer, see below |
 | `bookingRequests` | client-generated id | own officer, admin, supervisor | **create only**, officer, see below |
 
 Anything not listed is denied (catch-all).
@@ -63,9 +67,27 @@ Anything not listed is denied (catch-all).
 officer's offline queue for Book Now / Delayed Booking, i.e. the spec's "notice draft queue"; the server turns each
 request into a session or notice).
 
+### Notices, warnings, payments and disputes
+
+- `notices` and `warnings` are written only by the server (`issueParkingNotice`). Both carry `kind` and `ownerUserId`
+  (stamped from the registered vehicle; null for an unregistered plate). A notice also gets `paymentId` and `paidAt`
+  when its penalty is paid.
+- `noticePayments` is separate from `payments` (which holds session payments and carries zone and rate-table fields).
+  Its `ownerUserId` is the driver who **paid**, which may differ from the plate's registered owner, so a payer reads
+  their payment even when the notice belongs to someone else. An orderId is one payment across both collections.
+- `disputes` has one document per notice (id = `noticeId`), so a rejected dispute leads to payment, not a second
+  dispute. `ownerUserId` is the registered owner who filed it.
+- `refunds` hold money going back to the original payment method; `requestedBy` is the driver who ended the session.
+- `noticeKeys` (stops a second notice for the same plate, zone and overstay), `noticeCounters` (the per-operator
+  notice number) and `plateOffenceMarks` (serialises first-offence checks per plate) are server bookkeeping inside
+  transactions. They have no rules block, so the catch-all denies every client, admins included. Their absence from
+  the rules is deliberate and covered by tests.
+- `operators/{id}.noticePrefix` (optional, 1-8 capital letters or digits) sets the notice number prefix; it is an
+  ordinary field of the admin/finance-readable `operators` document.
+
 ### Driver access
 
-The server stamps `ownerUserId` on sessions, payments, notices and disputes (null while the plate is not registered
+The server stamps `ownerUserId` on sessions, payments, notices, warnings and disputes (null while the plate is not registered
 to anyone). Drivers read only documents where `ownerUserId == auth.uid`; list queries must include that filter.
 Sessions also carry `payerUid` (any signed-in driver can pay for any plate), so the payer can read the session they
 started even when the plate is registered to someone else or to no one; list with `where payerUid == auth.uid`.
@@ -87,4 +109,5 @@ started even when the plate is registered to someone else or to no one; list wit
 - Passes, tenants, delivery bookings and fleets (Phase 8) are not modelled yet and are denied.
 - Officers read operator-wide sessions, notices and permits (needed for offline status lookups) and filter on the
   client; narrowing by zone assignment is a later hardening step.
-- `firestore.indexes.json` stays empty until the first backend queries exist.
+- `firestore.indexes.json` stays empty here; the first composite index (sessions by operator, zone, plate and end
+  time, used to find a plate's latest session) arrives with the enforcement service in #23.

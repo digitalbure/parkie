@@ -113,6 +113,19 @@ export async function seedOperator(
     await put(`notices/${op}-n1`, { ...o, ownerUserId: "driver1", plate: "LT1234" });
     await put(`notices/${op}-unowned`, { ...o, ownerUserId: null, plate: "ZZ9999" });
     await put(`disputes/${op}-d1`, { ...o, ownerUserId: "driver1", noticeId: `${op}-n1` });
+    await put(`warnings/${op}-w1`, { ...o, ownerUserId: "driver1", plate: "LT1234", kind: "WARNING" });
+    // driver2 paid the penalty of driver1's notice: the payer reads it, the registered owner does not.
+    await put(`noticePayments/${op}-np1`, {
+      ...o,
+      ownerUserId: "driver2",
+      noticeId: `${op}-n1`,
+      orderId: `${op}-no1`,
+    });
+    await put(`refunds/${op}-rf1`, { ...o, requestedBy: "driver1", sessionId: `${op}-s1` });
+    // Server bookkeeping: no client ever reads these.
+    await put(`noticeKeys/${op}-k1`, { recordId: `${op}-n1`, kind: "NOTICE" });
+    await put(`noticeCounters/${op}-2026`, { ...o, year: "2026", next: 1 });
+    await put(`plateOffenceMarks/${op}-LT1234`, { ...o, plate: "LT1234" });
     await put(`settlements/${op}-st1`, { ...o, net: 1000 });
     await put(`dashboardStats/${op}-ds1`, { ...o, revenue: 1000 });
     await put(`auditLog/${op}-al1`, { ...o, action: "x" });

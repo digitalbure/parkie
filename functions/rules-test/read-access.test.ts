@@ -175,6 +175,30 @@ const READS: Record<string, ReadCase> = {
     path: (op) => `disputes/${op}-d1`,
     allow: () => ["driver1", ...roles("admin", "supervisor")()],
   },
+  "warnings: the driver + admin, supervisor, officer": {
+    path: (op) => `warnings/${op}-w1`,
+    allow: () => ["driver1", ...roles("admin", "supervisor", "officer")()],
+  },
+  "noticePayments: the driver who paid + admin, supervisor, finance (not the plate's owner)": {
+    path: (op) => `noticePayments/${op}-np1`,
+    allow: () => ["driver2", ...roles("admin", "supervisor", "finance")()],
+  },
+  "refunds: the driver who asked + admin, finance": {
+    path: (op) => `refunds/${op}-rf1`,
+    allow: () => ["driver1", ...roles("admin", "finance")()],
+  },
+  "noticeKeys (server bookkeeping): nobody": {
+    path: (op) => `noticeKeys/${op}-k1`,
+    allow: () => [],
+  },
+  "noticeCounters (server bookkeeping): nobody": {
+    path: (op) => `noticeCounters/${op}-2026`,
+    allow: () => [],
+  },
+  "plateOffenceMarks (server bookkeeping): nobody": {
+    path: (op) => `plateOffenceMarks/${op}-LT1234`,
+    allow: () => [],
+  },
   "settlements: admin, finance": {
     path: (op) => `settlements/${op}-st1`,
     allow: roles("admin", "finance"),
